@@ -1,0 +1,36 @@
+name: android-apk
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: para-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            para-app/target
+          key: apk-${{ runner.os }}-v1-${{ github.run_id }}
+          restore-keys: apk-${{ runner.os }}-v1-
+      # کلید امضای آزمایشی ثابت می‌ماند تا نسخه‌ی تازه روی قبلی نصب شود
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+      - name: Build APK
+        run: |
+          command -v cargo-apk || cargo install cargo-apk --locked
+          cargo apk build --lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: para-apk
+          path: para-app/target/debug/apk/*.apk
