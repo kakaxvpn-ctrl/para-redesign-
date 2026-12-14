@@ -1,0 +1,68 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ۱) تست و بیلد روی سه سیستم‌عامل؛ فایل اجرایی به‌عنوان artifact ذخیره می‌شود
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable   # کتابخانه Rust 1.99 به بالا می‌خواهد
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: para-ui-${{ matrix.os }}
+          path: |
+            target/release/para-ui
+            target/release/para-ui.exe
+            glass.cfg
+          if-no-files-found: ignore
+
+  # ۲) رندر تصویرها با GPU نرم‌افزاری (lavapipe)، چون runner کارت گرافیک ندارد
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - run: cargo run --release     # تنظیم‌ها از glass.cfg خوانده می‌شود
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: out/*.png
+
+  # ۳) با زدن تگ (مثلاً v0.6.0) فایل‌ها به Releases اضافه می‌شوند
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, render]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - run: |
+          cd dist
+          for d in */; do zip -qr "${d%/}.zip" "$d"; done
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
