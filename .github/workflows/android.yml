@@ -1,5 +1,13 @@
 name: android-apk
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    paths: ["para-app/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+# با هر push تازه، اجرای قدیمی همان شاخه لغو می‌شود تا دقیقه‌ی بیهوده خرج نشود
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -19,8 +27,8 @@ jobs:
             ~/.cargo/bin
             ~/.cargo/registry
             para-app/target
-          key: apk-${{ runner.os }}-v1-${{ github.run_id }}
-          restore-keys: apk-${{ runner.os }}-v1-
+          key: apk-${{ runner.os }}-v2-${{ hashFiles('para-app/Cargo.lock') }}
+          restore-keys: apk-${{ runner.os }}-v2-
       # کلید امضای آزمایشی ثابت می‌ماند تا نسخه‌ی تازه روی قبلی نصب شود
       - uses: actions/cache@v4
         with:
