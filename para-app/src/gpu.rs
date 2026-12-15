@@ -1,5 +1,5 @@
 //! محتوا ← liquid-rust ← لایه‌ی نوشته‌ها.
-use crate::ui::{Overlay, Ui};
+use crate::ui::Ui;
 use liquid_rust::{Frame, Renderer};
 
 const SHADER: &str = r#"
@@ -30,6 +30,8 @@ pub struct Painter {
     renderer: Renderer,
     pipeline: wgpu::RenderPipeline,
     textures: Option<Textures>,
+    /// آن‌چه الان روی GPU است؛ فقط ردیف‌های تغییرکرده فرستاده می‌شوند.
+    sent: Vec<u8>,
 }
 
 impl Painter {
@@ -52,7 +54,7 @@ impl Painter {
             multiview_mask: None,
             cache: None,
         });
-        Self { renderer: Renderer::new(device, format), pipeline, textures: None }
+        Self { renderer: Renderer::new(device, format), pipeline, textures: None, sent: Vec::new() }
     }
 
     fn textures(&self, device: &wgpu::Device, size: (u32, u32)) -> Textures {
@@ -84,28 +86,34 @@ impl Painter {
         if fresh {
             self.textures = Some(self.textures(device, size));
         }
-        let rebuilt = ui.draw();
-        let changed = ui.take_content_refresh() || rebuilt || fresh;
-        // لایه‌ی رویی فقط وقتی لازم است کشیده می‌شود و فقط تکه‌ی تغییرکرده‌اش بالا می‌رود.
-        let overlay = if ui.overlay_dirty || changed { ui.draw_overlay(changed) } else { Overlay::Nothing };
-        let t = self.textures.as_ref().expect("textures");
-        let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.0), rows_per_image: Some(size.1) };
-        if changed {
-            queue.write_texture(t.content.as_image_copy(), ui.content.data(), layout, extent);
+        ui.prepare();
+        if ui.overlay_dirty() {
+            ui.draw_overlay();
         }
-        match overlay {
-            Overlay::Nothing => {}
-            Overlay::Full => queue.write_texture(t.overlay.as_image_copy(), ui.overlay.data(), layout, extent),
-            Overlay::Parts(parts) => {
-                for (x, y, w, h) in parts {
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo { texture: &t.overlay, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                        ui.overlay.data(),
-                        wgpu::TexelCopyBufferLayout { offset: ((y * size.0 + x) * 4) as u64, bytes_per_row: Some(4 * size.0), rows_per_image: Some(h) },
-                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                    );
-                }
+        let (content_stale, overlay_stale) = ui.take_stale();
+        let changed = content_stale || fresh;
+        let t = self.textures.as_ref().expect("textures");
+        let row = 4 * size.0 as usize;
+        let layout = |rows| wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.0), rows_per_image: Some(rows) };
+        let extent = |rows| wgpu::Extent3d { width: size.0, height: rows, depth_or_array_layers: 1 };
+        if changed {
+            queue.write_texture(t.content.as_image_copy(), ui.content.data(), layout(size.1), extent(size.1));
+        }
+        if overlay_stale || fresh {
+            let data = ui.overlay.data();
+            if fresh {
+                self.sent.clear();
+                self.sent.resize(data.len(), 1);
+            }
+            let differs = |y: &usize| data[y * row..(y + 1) * row] != self.sent[y * row..(y + 1) * row];
+            if let Some(first) = (0..size.1 as usize).find(differs) {
+                let last = (0..size.1 as usize).rfind(differs).unwrap_or(first);
+                let rows = (last - first + 1) as u32;
+                let mut dst = t.overlay.as_image_copy();
+                dst.origin.y = first as u32;
+                let part = &data[first * row..(last + 1) * row];
+                queue.write_texture(dst, part, layout(rows), extent(rows));
+                self.sent[first * row..(last + 1) * row].copy_from_slice(part);
             }
         }
         let mut encoder = device.create_command_encoder(&Default::default());

@@ -1,8 +1,8 @@
-//! سه پس‌زمینه‌ی پرخط تا شکست نور شیشه دیده شود: اسکناس، کاشی، نمودار خرج.
+//! پس‌زمینه‌ها: اسکناس، کاشی، نمودار خرج، موج ساده، ارزها.
 use crate::paint::{rgb, rgba, Canvas, W};
 use std::f32::consts::{PI, TAU};
 
-pub const NAMES: [&str; 4] = ["اسکناس", "کاشی", "نمودار خرج", "موج ساده"];
+pub const NAMES: [&str; 5] = ["اسکناس", "کاشی", "نمودار خرج", "موج ساده", "ارزها"];
 const TURQ: u32 = 0x0bb5c2;
 const BLUE: u32 = 0x1470d8;
 pub const DAILY: [f32; 22] = [0.35, 0.6, 0.25, 0.8, 0.45, 1.0, 0.3, 0.55, 0.2, 0.7, 0.4, 0.65, 0.5, 0.9, 0.3, 0.45, 0.75, 0.35, 0.6, 0.85, 0.4, 0.5];
@@ -16,34 +16,54 @@ fn weight(y: f32, h: f32) -> f32 {
 }
 
 pub fn draw(c: &mut Canvas, kind: usize, h: f32, k: f32) {
-    let glow = if c.dark { 0.26 } else { 0.14 };
-    c.rect(0.0, 0.0, W, h, 0.0, rgb(if c.dark { 0x08131b } else { 0xf6fbfd }));
-    c.glow(400.0, 0.0, 300.0, TURQ, glow * k.min(1.5));
-    c.glow(20.0, h, 300.0, BLUE, glow * k.min(1.5));
+    c.rect(0.0, 0.0, W, h, 0.0, rgb(if c.dark { 0x07141f } else { 0xf6fbfd }));
+    c.glow(400.0, 0.0, 300.0, TURQ, 0.14 * k.min(1.5));
+    c.glow(20.0, h, 300.0, BLUE, 0.14 * k.min(1.5));
     match kind {
         0 => guilloche(c, h, k),
         1 => tiles(c, h, k),
         2 => chart(c, h, k),
-        _ => waves(c, h, k),
+        3 => waves(c, h, k),
+        _ => coins(c, h, k),
     }
 }
 
-/// موج ساده: چند منحنی نرم و پهن، بدون شلوغی؛ سبک‌ترین پس‌زمینه برای پردازنده.
+/// چند موج بزرگ و آرام.
 fn waves(c: &mut Canvas, h: f32, k: f32) {
-    for i in 0..7 {
-        let base = h * (0.10 + 0.135 * i as f32);
-        let amp = 20.0 + 9.0 * (i % 3) as f32;
-        let phase = i as f32 * 1.15;
-        let col = if i % 2 == 0 { TURQ } else { BLUE };
-        let pts: Vec<(f32, f32)> = (0..=65)
-            .map(|s| {
-                let x = s as f32 * 6.0;
-                (x, base + amp * (x / 390.0 * TAU * 1.15 + phase).sin())
-            })
-            .collect();
-        let w = weight(base, h);
-        c.path(&pts, 0.0, rgba(col, a(0.06 * k * w)), Some(base + 70.0));
-        c.path(&pts, 2.0, rgba(col, a(0.5 * k * w)), None);
+    let layers = [(0.20, 22.0, 0.0, TURQ), (0.44, 30.0, 2.1, BLUE), (0.66, 34.0, 4.0, TURQ), (0.84, 26.0, 1.0, BLUE)];
+    for (at, amp, phase, col) in layers {
+        let base = h * at;
+        let pts: Vec<(f32, f32)> = (0..=78).map(|i| (i as f32 * 5.0, base + amp * (i as f32 / 78.0 * TAU * 1.15 + phase).sin())).collect();
+        c.path(&pts, 0.0, rgba(col, a(0.13 * k)), Some(h));
+        c.path(&pts, 2.0, rgba(col, a(0.45 * k)), None);
+    }
+}
+
+macro_rules! svg {
+    ($p:literal) => {
+        include_str!(concat!("../assets/", $p, ".svg"))
+    };
+}
+
+/// نشان رمزارزها و واحدهای پول، چیده‌شده روی شبکه‌ای نامنظم.
+fn coins(c: &mut Canvas, h: f32, k: f32) {
+    let marks: [&'static str; 17] = [
+        svg!("coins/btc"), svg!("icons/money_dollar"), svg!("coins/eth"), svg!("icons/money_euro"), svg!("coins/usdt"),
+        svg!("coins/bnb"), svg!("icons/money_pound"), svg!("coins/sol"), svg!("coins/xrp"), svg!("icons/money_yen"),
+        svg!("coins/doge"), svg!("coins/ada"), svg!("icons/money_rubl"), svg!("coins/trx"), svg!("coins/ltc"),
+        svg!("coins/dot"), svg!("coins/xmr"),
+    ];
+    let rows = (h / 82.0) as usize + 1;
+    for row in 0..rows {
+        for col in 0..4 {
+            let n = row * 4 + col;
+            let jitter = |m: usize| ((n * m + 3) % 11) as f32 - 5.0;
+            let cx = 50.0 + col as f32 * 98.0 + if row % 2 == 0 { -16.0 } else { 26.0 } + jitter(7);
+            let cy = 34.0 + row as f32 * 82.0 + jitter(5) * 2.0;
+            let size = 34.0 + ((n * 13) % 4) as f32 * 7.0;
+            let alpha = a((0.45 * k * weight(cy, h) * 20.0).round() / 20.0);
+            c.icon(marks[(n * 3) % marks.len()], cx, cy, size, rgba(if (row + col) % 2 == 0 { TURQ } else { BLUE }, alpha));
+        }
     }
 }
 

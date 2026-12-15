@@ -27,10 +27,12 @@ struct App {
     finger: Option<u64>,
     mouse: (f32, f32),
     last: Instant,
+    moving: bool,
 }
 
 async fn start(window: Arc<Window>) -> Result<Live, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    // بدون لایه‌ی اعتبارسنجی؛ روی گوشی فقط فریم را پایین می‌آورد.
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })
@@ -69,7 +71,7 @@ impl App {
         let dt = (now - self.last).as_secs_f32().min(1.0 / 30.0);
         self.last = now;
         let moving = self.ui.scene.update(dt);
-        self.ui.overlay_dirty |= moving;
+        self.moving = moving;
         let view = frame.texture.create_view(&Default::default());
         live.painter.draw(&live.device, &live.queue, &view, &mut self.ui);
         live.queue.present(frame);
@@ -85,9 +87,14 @@ impl App {
             TouchPhase::Moved => self.ui.moved(x, y),
             TouchPhase::Ended | TouchPhase::Cancelled => self.ui.up(x, y),
         }
-        self.last = Instant::now();
-        if let Some(l) = &self.live {
-            l.window.request_redraw();
+        // فقط وقتی چیزی عوض شده فریم تازه می‌خواهیم.
+        if self.ui.dirty() {
+            if !self.moving {
+                self.last = Instant::now();
+            }
+            if let Some(l) = &self.live {
+                l.window.request_redraw();
+            }
         }
     }
 }
@@ -99,7 +106,7 @@ impl ApplicationHandler for App {
             Ok(live) => {
                 live.window.request_redraw();
                 self.live = Some(live);
-                self.ui.content_dirty = true;
+                self.ui.invalidate();
             }
             Err(e) => {
                 log::error!("GPU: {e}");
@@ -151,7 +158,7 @@ impl ApplicationHandler for App {
 
 pub fn run(event_loop: EventLoop<()>, ui: Ui, insets: Insets) {
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App { ui, insets, live: None, finger: None, mouse: (0.0, 0.0), last: Instant::now() };
+    let mut app = App { ui, insets, live: None, finger: None, mouse: (0.0, 0.0), last: Instant::now(), moving: false };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop: {e}");
     }

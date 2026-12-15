@@ -28,7 +28,8 @@ fn main() {
     let settings = std::env::temp_dir().join("para-shots.txt");
     let _ = std::fs::remove_file(&settings);
     let mut ui = Ui::new(Some(settings.clone()));
-    ui.resize(SIZE.0, SIZE.1, 90, 60);
+    // حاشیه‌ی بالای بزرگ، مثل A56
+    ui.resize(SIZE.0, SIZE.1, 250, 60);
 
     let mut shot = |ui: &mut Ui, name: &str| {
         let t = std::time::Instant::now();
@@ -38,65 +39,82 @@ fn main() {
         save(&device, &queue, &target, &format!("out/{name}.png"));
     };
     // لمس واقعی: مرکز ناحیه‌ی هر عمل
+    let refresh = |ui: &mut Ui| {
+        ui.prepare();
+        ui.draw_overlay();
+    };
     let tap = |ui: &mut Ui, a: Action| {
-        ui.draw();
+        refresh(ui);
         let (x, y) = ui.center(a).unwrap_or_else(|| panic!("no target {a:?}"));
         ui.down(x, y);
         ui.up(x, y);
     };
+    let drag = |ui: &mut Ui, a: Action, dx: f32| {
+        refresh(ui);
+        let (x, y) = ui.center(a).unwrap_or_else(|| panic!("no target {a:?}"));
+        ui.down(x, y);
+        ui.moved(x + dx, y);
+        ui.up(x + dx, y);
+    };
 
-    shot(&mut ui, "1-note");
+    shot(&mut ui, "01-book");
     tap(&mut ui, Action::Tune);
-    shot(&mut ui, "2-panel");
-    ui.draw();
-    let (x, y) = ui.center(Action::Slider(3)).expect("frost slider");
-    ui.down(x, y);
-    ui.moved(x - 200.0, y);
-    ui.up(x - 200.0, y);
+    drag(&mut ui, Action::Slider(3), -200.0);
     assert!(ui.settings.p[3] > 10.0, "frost slider did not move: {}", ui.settings.p[3]);
+    shot(&mut ui, "02-params");
+    // زمان یک گام کشیدن لغزنده
+    drag(&mut ui, Action::Slider(3), 100.0);
+    shot(&mut ui, "02b-slider-step");
+    ui.settings.p[3] = 3.0;
+    ui.invalidate();
+    ui.prepare();
     let t = std::time::Instant::now();
-    ui.draw();
-    println!("cpu content redraw: {:?}", t.elapsed());
-    ui.content_dirty = true;
-    shot(&mut ui, "3-slider");
-    tap(&mut ui, Action::Tab(1));
-    tap(&mut ui, Action::Toggle(4));
-    shot(&mut ui, "4-toggles");
-    tap(&mut ui, Action::Tab(3));
-    tap(&mut ui, Action::Bg(1));
-    shot(&mut ui, "5-bg-panel");
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "6-tiles-card");
-    tap(&mut ui, Action::Tune);
-    tap(&mut ui, Action::Bg(2));
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "7-chart");
-    // موج ساده و حالت تاریک
-    tap(&mut ui, Action::Tune);
-    tap(&mut ui, Action::Bg(3));
-    tap(&mut ui, Action::Dark);
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "8-wave-dark");
-    // چیدمان: جابه‌جایی و تغییر اندازه‌ی دکمه‌ی ثبت
-    tap(&mut ui, Action::Tune);
+    ui.draw_overlay();
+    println!("cpu overlay (panel): {:?}", t.elapsed());
+    ui.invalidate();
+    let t = std::time::Instant::now();
+    ui.prepare();
+    println!("cpu bg+content+scene: {:?}", t.elapsed());
     tap(&mut ui, Action::Tab(2));
-    ui.draw();
-    let (x, y) = ui.center(Action::Geo(3)).expect("height slider");
-    ui.down(x, y);
-    ui.moved(x - 100.0, y);
-    ui.up(x - 100.0, y);
-    assert!(ui.settings.geo[1][3] > 10.0, "layout slider did not move");
+    tap(&mut ui, Action::Pick(1));
+    drag(&mut ui, Action::Layout(1), 180.0);
+    drag(&mut ui, Action::Layout(2), 80.0);
+    assert!(ui.settings.off[1][1] < 0.0 && ui.settings.off[1][2] < 0.0, "{:?}", ui.settings.off);
+    shot(&mut ui, "03-layout");
     tap(&mut ui, Action::Close);
-    shot(&mut ui, "9-layout");
-    // صفحه‌ها و ثبت تراکنش
-    tap(&mut ui, Action::Page(2));
-    shot(&mut ui, "10-settings-page");
-    tap(&mut ui, Action::Dark);
-    tap(&mut ui, Action::Page(0));
+    shot(&mut ui, "03b-moved");
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::ResetLayout);
+    tap(&mut ui, Action::Tab(3));
+    tap(&mut ui, Action::Bg(3));
+    shot(&mut ui, "04-wave-panel");
+    tap(&mut ui, Action::Close);
+    shot(&mut ui, "05-wave");
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Bg(4));
+    tap(&mut ui, Action::Close);
+    shot(&mut ui, "06-coins");
     tap(&mut ui, Action::Element(1));
-    shot(&mut ui, "11-added");
+    tap(&mut ui, Action::Key(11));
+    tap(&mut ui, Action::Key(7));
+    shot(&mut ui, "07-record");
+    tap(&mut ui, Action::Back);
+    tap(&mut ui, Action::Element(2));
+    shot(&mut ui, "08-insights");
+    refresh(&mut ui);
+    let (x, y) = ui.center(Action::Element(0)).expect("nav");
+    ui.down(x, y);
+    ui.up(x, y);
+    shot(&mut ui, "09-debts");
+    ui.down(x - 290.0, y);
+    ui.up(x - 290.0, y);
+    tap(&mut ui, Action::Theme(1));
+    shot(&mut ui, "10-settings-dark");
+    ui.down(x + 290.0, y);
+    ui.up(x + 290.0, y);
+    shot(&mut ui, "11-dark-coins");
     let saved = std::fs::read_to_string(&settings).expect("saved settings");
-    assert!(saved.contains("bg=3") && saved.contains("glass4=1") && saved.contains("dark=0") && saved.contains("geo1_dh="), "{saved}");
+    assert!(saved.contains("bg=4") && saved.contains("dark=1"), "{saved}");
     println!("ok");
 }
 

@@ -1,12 +1,7 @@
 name: build
 
+# برنامه‌ی دسکتاپِ ریشه دیگر وجود ندارد؛ فقط دستی اجرا شود. APK را android.yml می‌سازد.
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-    paths-ignore: ["para-app/**", ".github/workflows/android.yml"]
-  pull_request:
-    paths-ignore: ["para-app/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 concurrency:
   group: build-${{ github.ref }}

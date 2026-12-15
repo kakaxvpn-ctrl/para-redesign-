@@ -2,6 +2,7 @@ pub mod app;
 mod bg;
 mod core;
 pub mod gpu;
+mod pages;
 mod paint;
 pub mod ui;
 

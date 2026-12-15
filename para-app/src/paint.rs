@@ -7,7 +7,7 @@ pub const W: f32 = 390.0;
 #[derive(Clone, Copy)]
 pub enum Align { Right, Center, Left }
 
-pub struct Type { fonts: FontSystem, cache: SwashCache, family: String, icons: std::collections::HashMap<(usize, u32, [u8; 4]), Pixmap> }
+pub struct Type { fonts: FontSystem, cache: SwashCache, family: String, icons: std::collections::HashMap<(usize, u32, [u8; 4]), Pixmap>, shadows: std::collections::HashMap<[u32; 4], Pixmap> }
 
 impl Type {
     pub fn new() -> Self {
@@ -22,7 +22,7 @@ impl Type {
             db.load_font_data(data.to_vec());
         }
         let family = db.faces().next().expect("font").families[0].0.clone();
-        Self { fonts: FontSystem::new_with_locale_and_db("fa-IR".into(), db), cache: SwashCache::new(), family, icons: Default::default() }
+        Self { fonts: FontSystem::new_with_locale_and_db("fa-IR".into(), db), cache: SwashCache::new(), family, icons: Default::default(), shadows: Default::default() }
     }
 }
 
@@ -95,25 +95,30 @@ impl<'a> Canvas<'a> {
         let p = Paint { shader, ..Default::default() };
         self.px.fill_rect(Rect::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0).unwrap(), &p, self.tf(), None);
     }
-    /// سایه‌ی نرم زیر کارت.
+    /// سایه‌ی نرم زیر کارت؛ هر اندازه فقط یک بار بلور می‌شود.
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
         let pad = 28.0;
-        let mut s = Pixmap::new(((w + pad * 2.0) * self.scale / 4.0) as u32, ((h + pad * 2.0) * self.scale / 4.0) as u32).unwrap();
-        s.fill_path(&round_path(pad, pad, w, h, r), &paint(rgba(if self.dark { 0x000000 } else { 0x0b5c74 }, a)), FillRule::Winding, Transform::from_scale(self.scale / 4.0, self.scale / 4.0), None);
-        blur(&mut s, 7);
+        let k = self.scale / 4.0;
+        let key = [(w * self.scale) as u32, (h * self.scale) as u32, (r * self.scale) as u32, (a * 100.0) as u32];
+        let s = self.ty.shadows.entry(key).or_insert_with(|| {
+            let mut s = Pixmap::new(((w + pad * 2.0) * k) as u32, ((h + pad * 2.0) * k) as u32).unwrap();
+            s.fill_path(&round_path(pad, pad, w, h, r), &paint(rgba(0x06384a, a)), FillRule::Winding, Transform::from_scale(k, k), None);
+            blur(&mut s, 7);
+            s
+        });
         let p = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
         self.px.draw_pixmap(0, 0, s.as_ref(), &p, Transform::from_scale(4.0, 4.0).post_translate((x - pad) * self.scale, (y - pad + 8.0) * self.scale), None);
     }
-    /// کارت مات: پس‌زمینه‌ی ازپیش‌بلورشده به‌همراه لایه‌ی سفید.
+    /// کارت مات: پس‌زمینه‌ی ازپیش‌بلورشده به‌همراه لایه‌ی سفید (یا سرمه‌ای در حالت تیره).
     pub fn frost(&mut self, back: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, white: f32) {
         self.shadow(x, y, w, h, r, 0.10);
         let shader = Pattern::new(back.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, Transform::identity());
         let p = Paint { shader, anti_alias: true, ..Default::default() };
         let path = round_path(x, y, w, h, r).transform(self.tf()).unwrap();
         self.px.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
-        let (sheet, edge) = if self.dark { (0x1b3342, 0.14) } else { (0xffffff, 0.95) };
-        self.rect(x, y, w, h, r, rgba(sheet, white));
-        self.border(x, y, w, h, r, rgba(0xffffff, edge));
+        let (fill, line) = if self.dark { (rgba(0x122b3d, white), rgba(0xffffff, 0.09)) } else { (rgba(0xffffff, white), rgba(0xffffff, 0.95)) };
+        self.rect(x, y, w, h, r, fill);
+        self.border(x, y, w, h, r, line);
     }
     pub fn path(&mut self, pts: &[(f32, f32)], width: f32, c: Color, close_to: Option<f32>) {
         let mut b = PathBuilder::new();

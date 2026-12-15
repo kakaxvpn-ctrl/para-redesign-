@@ -23,6 +23,8 @@ android_logger = "0.14"
 [profile.dev]
 opt-level = 3
 debug = false
+debug-assertions = false
+overflow-checks = false
 strip = true
 
 [package.metadata.android]
