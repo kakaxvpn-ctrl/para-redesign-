@@ -77,6 +77,79 @@ pub fn jalali(gy: i64, gm: usize, gd: i64) -> (i64, i64, i64) {
     (jy, jm, jd)
 }
 
+/// روز از ۱۹۷۰/۱/۱ میلادی ← تاریخ میلادی.
+fn civil(days: i64) -> (i64, usize, i64) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m as usize, d)
+}
+
+fn days_of(gy: i64, gm: i64, gd: i64) -> i64 {
+    let y = gy - i64::from(gm <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if gm > 2 { gm - 3 } else { gm + 9 }) + 2) / 5 + gd - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// روز شماره‌ی `days` (از ۱۹۷۰) به‌صورت (سال، ماه، روز) شمسی.
+pub fn to_jalali(days: i32) -> (i32, i32, i32) {
+    let (y, m, d) = civil(i64::from(days));
+    let (jy, jm, jd) = jalali(y, m, d);
+    (jy as i32, jm as i32, jd as i32)
+}
+
+/// تاریخ شمسی به شماره‌ی روز؛ روزِ بیرون از ماه به ماه بعد می‌رود.
+pub fn from_jalali(jy: i32, jm: i32, jd: i32) -> i32 {
+    let (jy, jm) = (jy + (jm - 1).div_euclid(12), (jm - 1).rem_euclid(12) + 1);
+    let mut days = days_of(i64::from(jy) + 621, 3, 21) as i32 + (jm - 1) * 31 - (jm - 7).max(0) + jd - 1;
+    for _ in 0..60 {
+        match to_jalali(days).cmp(&(jy, jm, jd)) {
+            std::cmp::Ordering::Less => days += 1,
+            std::cmp::Ordering::Greater => days -= 1,
+            std::cmp::Ordering::Equal => break,
+        }
+    }
+    days
+}
+
+pub fn month_len(jy: i32, jm: i32) -> i32 {
+    from_jalali(jy, jm + 1, 1) - from_jalali(jy, jm, 1)
+}
+
+/// ۰ شنبه … ۶ جمعه
+pub fn weekday(days: i32) -> i32 {
+    (days + 5).rem_euclid(7)
+}
+
+pub const MONTHS: [&str; 12] = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+pub const WEEK: [&str; 7] = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
+
+/// امروز به وقت ایران (+۳:۳۰).
+pub fn today() -> i32 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    ((secs + 12600) / 86400) as i32
+}
+
+/// «۱۴۰۵/۰۹/۲۴»
+pub fn date_text(days: i32) -> String {
+    let (y, m, d) = to_jalali(days);
+    fa(format!("{y}/{m:02}/{d:02}"))
+}
+
+/// «۲۴ آذر»
+pub fn day_month(days: i32) -> String {
+    let (_, m, d) = to_jalali(days);
+    format!("{} {}", fa(d), MONTHS[m as usize - 1])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +160,23 @@ mod tests {
         assert_eq!(words(245_000), "دویست و چهل و پنج هزار");
         assert_eq!(words(1_000_021), "یک میلیون و بیست و یک");
         assert_eq!(words(0), "صفر");
+    }
+
+    #[test]
+    fn calendar() {
+        let d = from_jalali(1405, 9, 24);
+        assert_eq!(to_jalali(d), (1405, 9, 24));
+        assert_eq!(to_jalali(d + 7), (1405, 10, 1));
+        assert_eq!(month_len(1405, 9), 30);
+        assert_eq!(month_len(1405, 1), 31);
+        assert_eq!(month_len(1404, 12), 29);
+        assert_eq!(month_len(1403, 12), 30);
+        assert_eq!(from_jalali(1405, 13, 1), from_jalali(1406, 1, 1));
+        assert_eq!(weekday(from_jalali(1405, 9, 24)), 3); // سه‌شنبه
+        for n in 20000..20400 {
+            let (y, m, dd) = to_jalali(n);
+            assert_eq!(from_jalali(y, m, dd), n);
+        }
     }
 
     #[test]

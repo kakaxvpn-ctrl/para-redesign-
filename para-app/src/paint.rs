@@ -120,6 +120,13 @@ impl<'a> Canvas<'a> {
         self.rect(x, y, w, h, r, fill);
         self.border(x, y, w, h, r, line);
     }
+    /// کارت ساده: سایه، پرشدگی و خط نازک. روی لیست‌های پیمایشی بدون هزینه‌ی بلور.
+    pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32) {
+        self.shadow(x, y, w, h, r, 0.09);
+        let (fill, line) = if self.dark { (rgba(0x14303f, alpha), rgba(0xffffff, 0.08)) } else { (rgba(0xffffff, alpha), rgba(0xffffff, 0.95)) };
+        self.rect(x, y, w, h, r, fill);
+        self.border(x, y, w, h, r, line);
+    }
     pub fn path(&mut self, pts: &[(f32, f32)], width: f32, c: Color, close_to: Option<f32>) {
         let mut b = PathBuilder::new();
         b.move_to(pts[0].0, pts[0].1);

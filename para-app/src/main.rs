@@ -27,6 +27,8 @@ fn main() {
     let mut painter = Painter::new(&device, FORMAT);
     let settings = std::env::temp_dir().join("para-shots.txt");
     let _ = std::fs::remove_file(&settings);
+    let _ = std::fs::remove_file(settings.with_file_name("data.json"));
+    let _ = std::fs::remove_file(settings.with_file_name("para-backup.csv"));
     let mut ui = Ui::new(Some(settings.clone()));
     // حاشیه‌ی بالای بزرگ، مثل A56
     ui.resize(SIZE.0, SIZE.1, 250, 60);
@@ -57,65 +59,210 @@ fn main() {
         ui.up(x + dx, y);
     };
 
+    // لمس واقعی: مرکز ناحیه‌ی هر عمل
+    let _ = refresh;
+    let settle = |ui: &mut Ui, seconds: f32| {
+        ui.prepare();
+        for _ in 0..(seconds * 60.0) as usize {
+            ui.scene.update(1.0 / 60.0);
+            ui.tick(1.0 / 60.0);
+        }
+        refresh(ui);
+    };
+    let nav = |ui: &mut Ui, j: usize| {
+        refresh(ui);
+        let (x, y) = ui.center(Action::Element(0)).expect("nav");
+        let x = x + (1.0 - j as f32) * 322.0 / 3.0 * (SIZE.0 as f32 / 390.0);
+        ui.down(x, y);
+        ui.up(x, y);
+    };
+    let swipe = |ui: &mut Ui, x: f32, y0: f32, y1: f32| {
+        ui.down(x, y0);
+        for i in 1..=6 {
+            ui.moved(x, y0 + (y1 - y0) * i as f32 / 6.0);
+        }
+        ui.up(x, y1);
+    };
+    let type_text = |ui: &mut Ui, text: &str| {
+        for ch in text.chars() {
+            if ch == ' ' {
+                tap(ui, Action::Space);
+            } else {
+                tap(ui, Action::Char(ch));
+            }
+        }
+    };
+    let keys = |ui: &mut Ui, digits: &str| {
+        for d in digits.chars() {
+            tap(ui, Action::Key(d.to_digit(10).unwrap() as u8));
+        }
+    };
+
+    ui.set_today(para::core::from_jalali(1405, 9, 24));
+    let data_file = settings.with_file_name("data.json");
+    let _ = std::fs::remove_file(&data_file);
+    assert!(ui.data.txs.is_empty(), "دفتر تازه باید خالی باشد");
+    shot(&mut ui, "00-empty");
+    ui.load_demo();
+    ui.invalidate();
+    settle(&mut ui, 0.6);
     shot(&mut ui, "01-book");
-    tap(&mut ui, Action::Tune);
-    drag(&mut ui, Action::Slider(3), -200.0);
-    assert!(ui.settings.p[3] > 10.0, "frost slider did not move: {}", ui.settings.p[3]);
-    shot(&mut ui, "02-params");
-    // زمان یک گام کشیدن لغزنده
-    drag(&mut ui, Action::Slider(3), 100.0);
-    shot(&mut ui, "02b-slider-step");
-    ui.settings.p[3] = 3.0;
-    ui.invalidate();
-    ui.prepare();
-    let t = std::time::Instant::now();
-    ui.draw_overlay();
-    println!("cpu overlay (panel): {:?}", t.elapsed());
-    ui.invalidate();
-    let t = std::time::Instant::now();
-    ui.prepare();
-    println!("cpu bg+content+scene: {:?}", t.elapsed());
-    tap(&mut ui, Action::Tab(2));
-    tap(&mut ui, Action::Pick(1));
-    drag(&mut ui, Action::Layout(1), 180.0);
-    drag(&mut ui, Action::Layout(2), 80.0);
-    assert!(ui.settings.off[1][1] < 0.0 && ui.settings.off[1][2] < 0.0, "{:?}", ui.settings.off);
-    shot(&mut ui, "03-layout");
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "03b-moved");
-    tap(&mut ui, Action::Tune);
-    tap(&mut ui, Action::ResetLayout);
-    tap(&mut ui, Action::Tab(3));
-    tap(&mut ui, Action::Bg(3));
-    shot(&mut ui, "04-wave-panel");
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "05-wave");
-    tap(&mut ui, Action::Tune);
-    tap(&mut ui, Action::Bg(4));
-    tap(&mut ui, Action::Close);
-    shot(&mut ui, "06-coins");
+
+    // حباب مایع: کشیدن از بالا و باز شدن
+    ui.down(500.0, 800.0);
+    for i in 1..=8 {
+        ui.moved(500.0, 800.0 + 60.0 * i as f32);
+    }
+    shot(&mut ui, "02a-pull");
+    ui.up(500.0, 1280.0);
+    settle(&mut ui, 1.0);
+    shot(&mut ui, "02b-blob-open");
+    ui.down(500.0, 300.0);
+    ui.up(500.0, 300.0);
+    settle(&mut ui, 1.0);
+    shot(&mut ui, "02c-blob-closed");
+
+    // پیمایش فهرست
+    swipe(&mut ui, 500.0, 1700.0, 900.0);
+    settle(&mut ui, 1.5);
+    shot(&mut ui, "03-scrolled");
+    swipe(&mut ui, 500.0, 900.0, 1900.0);
+    settle(&mut ui, 1.5);
+
+    // ثبت هزینه‌ی واقعی
+    let before = ui.data.txs.len();
     tap(&mut ui, Action::Element(1));
-    tap(&mut ui, Action::Key(11));
-    tap(&mut ui, Action::Key(7));
-    shot(&mut ui, "07-record");
-    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.5);
+    keys(&mut ui, "1850");
+    tap(&mut ui, Action::Key(10));
+    tap(&mut ui, Action::Field(para::pages::Target::Note));
+    settle(&mut ui, 0.4);
+    type_text(&mut ui, "شام دوستانه");
+    shot(&mut ui, "04-keyboard");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Importance(1));
+    shot(&mut ui, "05-record");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.8);
+    assert_eq!(ui.data.txs.len(), before + 1, "تراکنش ثبت نشد");
+    let tx = ui.data.txs.iter().max_by_key(|t| t.id).unwrap();
+    assert_eq!((tx.amount, tx.imp, tx.note.as_str()), (1_850_000, 1, "شام دوستانه"));
+    shot(&mut ui, "06-saved");
+
+    // تقویم
+    let id = tx_id(&ui);
+    tap(&mut ui, Action::EditTx(id));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::PickDate(false));
+    settle(&mut ui, 0.4);
+    shot(&mut ui, "07-calendar");
+    tap(&mut ui, Action::DateDay(para::core::from_jalali(1405, 9, 20)));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.6);
+    assert_eq!(ui.data.txs.iter().max_by_key(|t| t.id).unwrap().day, para::core::from_jalali(1405, 9, 20));
+
+    // تحلیل و جستجو
     tap(&mut ui, Action::Element(2));
+    settle(&mut ui, 0.8);
     shot(&mut ui, "08-insights");
-    refresh(&mut ui);
-    let (x, y) = ui.center(Action::Element(0)).expect("nav");
-    ui.down(x, y);
-    ui.up(x, y);
-    shot(&mut ui, "09-debts");
-    ui.down(x - 290.0, y);
-    ui.up(x - 290.0, y);
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Element(3));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Field(para::pages::Target::Search));
+    settle(&mut ui, 0.4);
+    type_text(&mut ui, "شام");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.5);
+    shot(&mut ui, "09-search");
+    assert_eq!(ui.data.search("شام").len(), 1);
+
+    // تعهدات: ثبت پرداخت و تعهد تازه
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.4);
+    nav(&mut ui, 1);
+    settle(&mut ui, 0.9);
+    shot(&mut ui, "10-debts");
+    let loan = ui.data.debts.iter().find(|d| d.name == "وام بانک").unwrap().clone();
+    tap(&mut ui, Action::PayDebt(loan.id));
+    settle(&mut ui, 0.4);
+    shot(&mut ui, "11-pay");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.6);
+    let after = ui.data.debts.iter().find(|d| d.id == loan.id).unwrap();
+    assert_eq!(after.paid, loan.paid + loan.installment);
+    assert!(after.due > loan.due);
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Field(para::pages::Target::DebtName));
+    type_text(&mut ui, "علی");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.4);
+    keys(&mut ui, "6");
+    tap(&mut ui, Action::Key(10));
+    tap(&mut ui, Action::Count(1));
+    tap(&mut ui, Action::Count(1));
+    shot(&mut ui, "12-debt-form");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.6);
+    assert!(ui.data.debts.iter().any(|d| d.name == "علی" && d.total == 6000 && d.installment == 2000), "{:?}", ui.data.debts);
+
+    // تنظیمات: دسته‌ی تازه، پشتیبان
+    nav(&mut ui, 2);
+    settle(&mut ui, 0.9);
+    shot(&mut ui, "13-settings");
+    tap(&mut ui, Action::Go(para::pages::Page::Cats));
+    settle(&mut ui, 0.5);
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.4);
+    tap(&mut ui, Action::Field(para::pages::Target::CatName));
+    type_text(&mut ui, "ورزش");
+    tap(&mut ui, Action::Element(1));
+    tap(&mut ui, Action::Icon(11));
+    shot(&mut ui, "14-cat-form");
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.5);
+    assert!(ui.data.cats.iter().any(|c| c.name == "ورزش" && c.icon == 11));
+    shot(&mut ui, "15-cats");
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.5);
+    tap(&mut ui, Action::Backup);
+    assert!(settings.with_file_name("para-backup.csv").exists());
+
+    // نقره‌ای و تیره و پس‌زمینه‌ی ارزها
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Tab(3));
+    tap(&mut ui, Action::Palette(1));
+    tap(&mut ui, Action::Bg(4));
+    shot(&mut ui, "16-silver-panel");
+    tap(&mut ui, Action::Close);
+    nav(&mut ui, 0);
+    settle(&mut ui, 0.9);
+    shot(&mut ui, "17-silver-coins");
+    tap(&mut ui, Action::Tune);
     tap(&mut ui, Action::Theme(1));
-    shot(&mut ui, "10-settings-dark");
-    ui.down(x + 290.0, y);
-    ui.up(x + 290.0, y);
-    shot(&mut ui, "11-dark-coins");
+    tap(&mut ui, Action::Close);
+    settle(&mut ui, 0.6);
+    shot(&mut ui, "18-silver-dark");
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Palette(0));
+    tap(&mut ui, Action::Close);
+    settle(&mut ui, 0.6);
+    shot(&mut ui, "19-turquoise-dark");
+
+    // ماندگاری: دوباره باز کردن برنامه همان داده را می‌دهد.
+    let again = Ui::new(Some(settings.clone()));
+    assert_eq!(again.data.txs.len(), ui.data.txs.len());
+    assert_eq!(again.data.debts.len(), ui.data.debts.len());
     let saved = std::fs::read_to_string(&settings).expect("saved settings");
-    assert!(saved.contains("bg=4") && saved.contains("dark=1"), "{saved}");
+    assert!(saved.contains("bg=4") && saved.contains("dark=1") && saved.contains("palette=0"), "{saved}");
     println!("ok");
+}
+
+fn tx_id(ui: &Ui) -> u32 {
+    ui.data.txs.iter().max_by_key(|t| t.id).unwrap().id
 }
 
 fn save(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, path: &str) {

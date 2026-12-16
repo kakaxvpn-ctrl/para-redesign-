@@ -1,10 +1,13 @@
 //! وضعیت برنامه، شیشه‌ها، پنل تنظیم و منطق لمس. مستقل از سیستم‌عامل.
+use crate::blob::Blob;
 use crate::bg;
-use crate::core::fa;
-use crate::pages::{self, ic, Doc, Page, Sample, Th};
+use crate::core::{self, fa, money, to_jalali};
+use crate::pages::{self, ic, CatDraft, DebtDraft, Doc, Draft, Page, St, Target, Th};
+use crate::store::{self, Data, Debt, Tx};
 use crate::paint::{blur, rgb, rgba, Align::*, Canvas, Type, W};
-use liquid_rust::{Color as Lc, Glass, GlassId, Material, Rect, Scene, Shadow, Shape, Tone, Vec2};
+use liquid_rust::{Color as Lc, ContainerId, Glass, GlassId, Material, Rect, Scene, Shadow, Shape, Spring, Tone, Vec2};
 use std::path::PathBuf;
+use std::time::Instant;
 use tiny_skia::Pixmap;
 
 /// (کلید ذخیره، نام نمایشی، کمینه، بیشینه، پیش‌فرض)
@@ -29,7 +32,7 @@ pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("tint_b", "رنگ: آبی", 0.0, 1.0, 0.55),
     ("roundness", "گردی گوشه‌ها", 0.0, 1.0, 1.0),
     ("smoothing", "نرمی انحنای گوشه", 0.0, 1.0, 0.6),
-    ("merge", "چسبیدن شیشه‌ها به هم", 0.0, 40.0, 0.0),
+    ("merge", "چسبیدن شیشه‌ها به هم", 0.0, 40.0, 6.0),
     ("dim", "تیرگی پشت", 0.0, 1.0, 0.0),
     ("lift", "بالا بردن روشنی", 0.0, 0.5, 0.02),
     ("luminance", "روشنایی هدف", 0.0, 1.0, 0.96),
@@ -65,11 +68,15 @@ pub struct Settings {
     pub bg: usize,
     pub intensity: f32,
     pub dark: bool,
+    /// ۰ فیروزه‌ای و آبی، ۱ نقره‌ای و سفید
+    pub palette: usize,
+    /// تاری پس‌زمینه (نقطه)
+    pub blur: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { p: std::array::from_fn(|i| PARAMS[i].4), glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 0, intensity: 1.0, dark: false }
+        Self { p: std::array::from_fn(|i| PARAMS[i].4), glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 0, intensity: 1.0, dark: false, palette: 0, blur: 3.0 }
     }
 }
 
@@ -98,12 +105,16 @@ impl Settings {
                 s.intensity = v.clamp(0.0, 2.0);
             } else if k == "dark" {
                 s.dark = v != 0.0;
+            } else if k == "palette" {
+                s.palette = (v as usize).min(1);
+            } else if k == "blur" {
+                s.blur = v.clamp(0.0, 12.0);
             }
         }
         s
     }
     fn save(&self, path: &PathBuf) {
-        let mut out = format!("bg={}\nintensity={}\ndark={}\n", self.bg, self.intensity, self.dark as u8);
+        let mut out = format!("bg={}\nintensity={}\ndark={}\npalette={}\nblur={}\n", self.bg, self.intensity, self.dark as u8, self.palette, self.blur);
         for (i, p) in PARAMS.iter().enumerate() {
             out += &format!("{}={}\n", p.0, self.p[i]);
         }
@@ -114,6 +125,11 @@ impl Settings {
             out += &format!("off{i}={v}\n");
         }
         let _ = std::fs::write(path, out);
+    }
+    fn set(&mut self, key: &str, v: f32) {
+        if let Some(i) = PARAMS.iter().position(|p| p.0 == key) {
+            self.p[i] = v;
+        }
     }
     fn get(&self, key: &str) -> f32 {
         self.p[PARAMS.iter().position(|p| p.0 == key).expect("param")]
@@ -174,58 +190,111 @@ pub enum Action {
     Theme(usize),
     Reset,
     Panel,
+    // ---- برنامه
     Back,
     Soon,
+    Blur,
+    Palette(usize),
+    Go(Page),
+    GoTab(Page),
+    MonthStep(i32),
     Key(u8),
     Kind(usize),
-    Cat(usize),
+    Cat(u32),
+    NewCat,
+    EditCat(u32),
+    CatTab(usize),
+    CatKind(usize),
+    Icon(usize),
     Importance(usize),
     Range(usize),
     Filter(usize),
+    Delete,
+    EditTx(u32),
+    DebtType(usize),
+    Count(i32),
+    PayDebt(u32),
+    PayQuick(usize),
+    DelDebt(u32),
+    PickDate(bool),
+    DateDay(i32),
+    DateMonth(i32),
+    Field(Target),
+    Char(char),
+    Space,
+    DelChar,
+    Digits,
+    Sort,
+    Remind,
+    Backup,
+    Restore,
+    Demo,
+    Wipe,
+    BlobClose,
 }
 
 impl Action {
     fn is_slider(self) -> bool {
-        matches!(self, Action::Slider(_) | Action::Layout(_) | Action::Intensity)
+        matches!(self, Action::Slider(_) | Action::Layout(_) | Action::Intensity | Action::Blur)
     }
 }
 
 struct Press {
     action: Option<Action>,
     start: (f32, f32),
+    last: (f32, f32, Instant),
     scrolled: bool,
+    in_panel: bool,
+    pulling: bool,
 }
+
+/// بالاترین ارتفاعی که حباب باز می‌شود (نقطه، به‌علاوه‌ی حاشیه‌ی بالا)
+const BLOB_OPEN: f32 = 210.0;
 
 pub struct Ui {
     pub ty: Type,
     pub settings: Settings,
+    pub data: Data,
+    pub st: St,
     pub scene: Scene,
     pub page: Page,
-    pub sample: Sample,
+    stack: Vec<Page>,
+    container: Option<ContainerId>,
     ids: [Option<GlassId>; ELEMENTS.len()],
     path: Option<PathBuf>,
+    data_path: Option<PathBuf>,
+    backup_dir: Option<PathBuf>,
     scale: f32,
     height: f32,
     top: f32,
     bottom: f32,
     background: Pixmap,
-    blurred: Pixmap,
     pub content: Pixmap,
     pub overlay: Pixmap,
     panel: bool,
     panel_low: bool,
     tab: usize,
-    scroll: usize,
+    pscroll: usize,
     picked: usize,
     hits: Vec<(Rect, Action)>,
     panel_hits: Vec<(Rect, Action)>,
     press: Option<Press>,
-    toast: Option<&'static str>,
+    toast: Option<String>,
+    toast_t: f32,
+    scroll: f32,
+    scroll_max: f32,
+    fling: f32,
+    anim: f32,
+    snapshot: Option<Pixmap>,
+    trans: f32,
+    trans_dir: f32,
+    blob: Blob,
+    last_x: f32,
     bg_dirty: bool,
     content_dirty: bool,
     scene_dirty: bool,
+    scene_animate: bool,
     overlay_dirty: bool,
-    /// هنوز به GPU فرستاده نشده‌اند.
     content_stale: bool,
     overlay_stale: bool,
 }
@@ -233,39 +302,98 @@ pub struct Ui {
 impl Ui {
     pub fn new(path: Option<PathBuf>) -> Self {
         let settings = path.as_ref().map(Settings::load).unwrap_or_default();
+        pages::set_palette(settings.palette);
+        let data_path = store::data_path(&path);
+        let data = data_path.as_deref().map(Data::load).unwrap_or_default();
+        let today = core::today();
+        let (jy, jm, _) = to_jalali(today);
         let one = Pixmap::new(1, 1).unwrap();
+        let st = St {
+            today,
+            jy,
+            jm,
+            range: 0,
+            filter: 0,
+            draft: Draft::default(),
+            debt: DebtDraft::default(),
+            pay_id: 0,
+            pay_amount: 0,
+            cat: CatDraft::default(),
+            cat_income: false,
+            text: String::new(),
+            text_target: Target::Note,
+            digits: false,
+            query: String::new(),
+            date_for_debt: false,
+            date_y: jy,
+            date_m: jm,
+            armed: None,
+        };
         Self {
             ty: Type::new(),
             settings,
+            data,
+            st,
             scene: Scene::new(),
             page: Page::Book,
-            sample: Sample::default(),
+            stack: Vec::new(),
+            container: None,
             ids: [None; 5],
+            backup_dir: path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())),
             path,
+            data_path,
             scale: 1.0,
             height: 844.0,
             top: 0.0,
             bottom: 0.0,
             background: one.clone(),
-            blurred: one.clone(),
             content: one.clone(),
             overlay: one,
             panel: false,
             panel_low: false,
             tab: 0,
-            scroll: 0,
-            picked: CTA,
+            pscroll: 0,
+            picked: 1,
             hits: Vec::new(),
             panel_hits: Vec::new(),
             press: None,
             toast: None,
+            toast_t: 0.0,
+            scroll: 0.0,
+            scroll_max: 0.0,
+            fling: 0.0,
+            anim: 0.0,
+            snapshot: None,
+            trans: 1.0,
+            trans_dir: 1.0,
+            blob: Blob::default(),
+            last_x: 0.0,
             bg_dirty: true,
             content_dirty: true,
             scene_dirty: true,
+            scene_animate: false,
             overlay_dirty: true,
             content_stale: true,
             overlay_stale: true,
         }
+    }
+
+    pub fn set_backup_dir(&mut self, dir: Option<PathBuf>) {
+        if dir.is_some() {
+            self.backup_dir = dir;
+        }
+    }
+
+    /// برای آزمون: امروز را ثابت می‌کند.
+    pub fn set_today(&mut self, today: i32) {
+        self.st.today = today;
+        (self.st.jy, self.st.jm, _) = to_jalali(today);
+        self.invalidate();
+    }
+
+    pub fn load_demo(&mut self) {
+        self.data.demo(self.st.today);
+        self.commit();
     }
 
     /// اندازه بر حسب پیکسل؛ `top` و `bottom` حاشیه‌ی امن سیستم.
@@ -284,29 +412,63 @@ impl Ui {
 
     pub fn invalidate(&mut self) {
         (self.bg_dirty, self.content_dirty, self.scene_dirty, self.overlay_dirty) = (true, true, true, true);
-    }
-
-    pub fn overlay_dirty(&self) -> bool {
-        self.overlay_dirty
+        self.scene_animate = false;
+        self.container = None;
+        self.ids = [None; 5];
+        self.scene = Scene::new();
     }
 
     pub fn dirty(&self) -> bool {
         self.bg_dirty || self.content_dirty || self.scene_dirty || self.overlay_dirty
     }
 
+    pub fn overlay_dirty(&self) -> bool {
+        self.overlay_dirty
+    }
+
     fn header_cy(&self) -> f32 {
         self.top + 30.0
+    }
+    fn vp_top(&self) -> f32 {
+        self.header_cy() + 36.0
     }
     fn nav_y(&self) -> f32 {
         self.height - self.bottom - 16.0 - 63.0
     }
+    fn kb_y(&self) -> f32 {
+        self.height - self.bottom - 12.0 - 196.0
+    }
+
+    fn commit(&self) {
+        if let Some(p) = &self.data_path {
+            self.data.save(p);
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Some(path) = &self.path {
+            self.settings.save(path);
+        }
+    }
+
+    fn say(&mut self, message: impl Into<String>) {
+        self.toast = Some(message.into());
+        self.toast_t = 2.4;
+        self.overlay_dirty = true;
+    }
+
+    // ------------------------------------------------------------------ عنصرهای شیشه‌ای
 
     fn visible(&self, i: usize) -> bool {
-        match self.page {
-            Page::Book => true,
-            Page::Debts => i == NAV || i == CTA,
-            Page::Record => i == CTA,
-            Page::Insights | Page::Settings => i == NAV,
+        use Page::*;
+        match i {
+            NAV => self.page.is_tab(),
+            CTA => matches!(self.page, Book | Debts | Record | DebtForm | Pay | Cats | CatForm | Text),
+            CARD => {
+                let r = self.base_rect(CARD);
+                self.page == Book && r.y >= self.vp_top() - 6.0 && r.y + r.height <= self.height
+            }
+            _ => self.page == Book,
         }
     }
 
@@ -315,11 +477,17 @@ impl Ui {
         let cy = self.header_cy();
         match i {
             NAV => Rect::new(34.0, self.nav_y(), 322.0, 63.0),
-            CTA if self.page == Page::Record => Rect::new(24.0, self.height - self.bottom - 12.0 - 54.0, 342.0, 54.0),
-            CTA => Rect::new(24.0, self.nav_y() - 70.0, 342.0, 54.0),
+            CTA => {
+                let y = match self.page {
+                    Page::Book | Page::Debts => self.nav_y() - 70.0,
+                    Page::Text => self.kb_y() - 66.0,
+                    _ => self.height - self.bottom - 12.0 - 54.0,
+                };
+                Rect::new(24.0, y, 342.0, 54.0)
+            }
             CHART => Rect::new(76.0, cy - 22.0, 44.0, 44.0),
             SEARCH => Rect::new(128.0, cy - 22.0, 44.0, 44.0),
-            _ => Rect::new(16.0, cy - 56.0 + 240.0, 358.0, 128.0),
+            _ => Rect::new(16.0, self.vp_top() - self.scroll + 198.0, 358.0, 128.0),
         }
     }
 
@@ -340,47 +508,85 @@ impl Ui {
         Rect::new(10.0, y, 370.0, h)
     }
 
-    fn rebuild_scene(&mut self) {
+    fn shape_of(&self, i: usize, r: Rect) -> Shape {
         let s = &self.settings;
-        let mut scene = Scene::new();
+        let (round, smoothing) = (s.get("roundness"), s.get("smoothing"));
+        match (i, round >= 0.999) {
+            (CARD, true) => Shape::Rounded(28.0),
+            (CARD, false) => Shape::Smooth { radius: 28.0 * round, smoothing },
+            (_, true) => Shape::Capsule,
+            (_, false) => Shape::Smooth { radius: r.width.min(r.height) / 2.0 * round, smoothing },
+        }
+    }
+
+    /// صحنه‌ی شیشه را با آن‌چه باید باشد هماهنگ می‌کند؛ عنصرهای تازه از عنصر دیگری مایع‌وار بیرون می‌آیند.
+    fn sync_scene(&mut self) {
+        let animate = std::mem::take(&mut self.scene_animate);
+        let s = &self.settings;
+        let merge = s.get("merge");
+        if self.container.is_some() != (merge > 0.0) {
+            self.scene = Scene::new();
+            self.ids = [None; 5];
+            self.container = None;
+        }
+        let scene = &mut self.scene;
         scene.appearance.dark = s.dark;
         scene.appearance.adapt_to_content = s.get("adaptive") > 0.5;
         scene.appearance.transparency = s.get("transparency");
         scene.appearance.increase_contrast = s.get("increase_contrast") > 0.5;
         scene.appearance.reduce_transparency = s.get("reduce_transparency") > 0.5;
         scene.appearance.reduce_motion = s.get("reduce_motion") > 0.5;
-        let merge = s.get("merge");
-        let container = (merge > 0.0).then(|| scene.add_container(merge, 0));
-        let (round, smoothing) = (s.get("roundness"), s.get("smoothing"));
-        let mut ids = [None; 5];
-        for i in 0..ELEMENTS.len() {
-            if !self.visible(i) || !s.glass[i] {
-                continue;
+        if merge > 0.0 {
+            match self.container {
+                Some(c) => scene.set_container_spacing(c, merge),
+                None => self.container = Some(scene.add_container(merge, 0)),
             }
-            let rect = self.element_rect(i);
-            let shape = match (i, round >= 0.999) {
-                (CARD, true) => Shape::Rounded(28.0),
-                (CARD, false) => Shape::Smooth { radius: 28.0 * round, smoothing },
-                (_, true) => Shape::Capsule,
-                (_, false) => Shape::Smooth { radius: rect.width.min(rect.height) / 2.0 * round, smoothing },
-            };
-            let mut glass = Glass::new(rect).shape(shape).material(s.material(i == CTA));
-            if i != CARD {
-                glass = glass.interactive();
-            }
-            if let Some(c) = container {
-                glass = glass.container(c);
-            }
-            ids[i] = Some(scene.add(glass));
         }
-        while scene.update(1.0 / 120.0) {}
-        self.scene = scene;
-        self.ids = ids;
+        let want: [Option<Rect>; 5] = std::array::from_fn(|i| (self.visible(i) && self.settings.glass[i]).then(|| self.element_rect(i)));
+        let anchor = (0..5).find(|&i| self.ids[i].is_some() && want[i].is_some()).and_then(|i| self.ids[i]);
+        let first = self.ids.iter().all(Option::is_none);
+        for i in 0..ELEMENTS.len() {
+            let material = self.settings.material(i == CTA);
+            let shape = want[i].map(|r| self.shape_of(i, r));
+            match (self.ids[i], want[i], shape) {
+                (Some(id), Some(r), Some(shape)) => {
+                    self.scene.set_material(id, material);
+                    self.scene.set_shape(id, shape);
+                    if animate {
+                        self.scene.set_frame_with(id, r, Spring::SNAPPY);
+                    } else {
+                        self.scene.place(id, r);
+                    }
+                }
+                (Some(id), None, _) => {
+                    match anchor {
+                        Some(a) if animate => self.scene.collapse_into(id, a, Spring::SNAPPY),
+                        _ => self.scene.remove(id),
+                    }
+                    self.ids[i] = None;
+                }
+                (None, Some(r), Some(shape)) => {
+                    let mut glass = Glass::new(r).shape(shape).material(material);
+                    if i != CARD {
+                        glass = glass.interactive();
+                    }
+                    if let Some(c) = self.container {
+                        glass = glass.container(c);
+                    }
+                    self.ids[i] = Some(match anchor {
+                        Some(a) if animate => self.scene.expand_from(a, glass, Spring::SNAPPY),
+                        _ => self.scene.add(glass),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if first {
+            while self.scene.update(1.0 / 120.0) {}
+        }
     }
 
-    pub fn take_stale(&mut self) -> (bool, bool) {
-        (std::mem::take(&mut self.content_stale), std::mem::take(&mut self.overlay_stale))
-    }
+    // ------------------------------------------------------------------ رسم
 
     /// آن‌چه تغییر کرده را دوباره می‌سازد.
     pub fn prepare(&mut self) {
@@ -388,20 +594,29 @@ impl Ui {
             let (w, h) = (self.content.width(), self.content.height());
             let mut back = Pixmap::new(w, h).unwrap();
             bg::draw(&mut Canvas { px: &mut back, ty: &mut self.ty, scale: self.scale, dark: self.settings.dark }, self.settings.bg, self.height, self.settings.intensity);
-            let mut soft = back.clone();
-            blur(&mut soft, (7.0 * self.scale) as usize);
-            (self.background, self.blurred) = (back, soft);
+            if self.settings.blur > 0.4 {
+                blur(&mut back, (self.settings.blur * self.scale) as usize);
+            }
+            self.background = back;
             self.content_dirty = true;
         }
-        let changed = std::mem::take(&mut self.content_dirty);
-        if changed {
+        if std::mem::take(&mut self.content_dirty) {
             self.draw_content();
             (self.content_stale, self.overlay_dirty) = (true, true);
         }
         if std::mem::take(&mut self.scene_dirty) {
-            self.rebuild_scene();
+            self.sync_scene();
             self.overlay_dirty = true;
         }
+    }
+
+    pub fn take_stale(&mut self) -> (bool, bool) {
+        (std::mem::take(&mut self.content_stale), std::mem::take(&mut self.overlay_stale))
+    }
+
+    fn today_index(&self) -> Option<usize> {
+        let (a, b) = store::month_span(self.st.jy, self.st.jm);
+        (a..b).contains(&self.st.today).then(|| (self.st.today - a) as usize)
     }
 
     fn draw_content(&mut self) {
@@ -409,53 +624,142 @@ impl Ui {
         content.data_mut().copy_from_slice(self.background.data());
         let th = Th::of(self.settings.dark);
         let dark = self.settings.dark;
-        let cta_base = self.base_rect(CTA).y;
-        let cta_y = self.element_rect(CTA).y;
-        let cy = self.header_cy();
+        let (page, scale, vp_top) = (self.page, self.scale, self.vp_top());
         let plain: Vec<(usize, Rect)> = (0..ELEMENTS.len()).filter(|&i| self.visible(i) && !self.settings.glass[i]).map(|i| (i, self.element_rect(i))).collect();
         let round = self.settings.get("roundness");
+        let cta_y = self.element_rect(CTA).y;
+        let (kb_y, cy, height, bottom, k) = (self.kb_y(), self.header_cy(), self.height, self.bottom, self.anim);
+        let daily = self.data.daily(self.st.jy, self.st.jm);
+        let mark = self.today_index();
         let mut hits = Vec::new();
-        let mut doc = Doc { c: Canvas { px: &mut content, ty: &mut self.ty, scale: self.scale, dark }, back: &self.blurred, hits: &mut hits, th, cy, floor: cta_base };
-        match self.page {
-            Page::Book => doc.book(),
-            Page::Record => doc.record(&self.sample, cta_y),
-            Page::Insights => doc.insights(&self.sample),
-            Page::Debts => doc.debts(&self.sample),
-            Page::Settings => doc.settings(dark),
-        }
-        doc.round(46.0, ic!("paintbrush_fill"), Action::Tune);
-
-        // عنصرهایی که شیشه نیستند همین‌جا با بلور مات کشیده می‌شوند.
-        for (i, f) in plain {
-            let r = if i == CARD { 28.0 } else { f.width.min(f.height) / 2.0 } * round;
-            if i == CTA {
-                doc.c.shadow(f.x, f.y, f.width, f.height, r, 0.28);
-                doc.c.grad(f.x, f.y, f.width, f.height, r, 0x1066c4, 0x057b86);
+        let mut end = 0.0;
+        {
+            let mut doc = Doc { c: Canvas { px: &mut content, ty: &mut self.ty, scale, dark }, hits: &mut hits, th, d: &self.data, s: &self.st, oy: 0.0, lo: -1000.0, hi: 5000.0, k, cy, view_h: height, bottom, end: 0.0 };
+            if page.scrolls() {
+                doc.oy = vp_top - self.scroll;
+                doc.lo = vp_top;
+                doc.hi = height;
+                match page {
+                    Page::Book => doc.book(),
+                    Page::Debts => doc.debts(),
+                    Page::Settings => doc.settings(dark),
+                    Page::Insights => doc.insights(),
+                    Page::Search => doc.search(),
+                    Page::Cats => doc.cats(),
+                    Page::PickCat => doc.pick_cat(),
+                    Page::Info(n) => doc.info(n),
+                    _ => {}
+                }
+                end = doc.end;
+                // بالای لیست را از پس‌زمینه برمی‌گردانیم تا سربرگ روی محتوای بالارفته نیفتد.
+                let rows = (vp_top * scale) as usize * doc.c.px.width() as usize * 4;
+                doc.c.px.data_mut()[..rows].copy_from_slice(&self.background.data()[..rows]);
+                doc.oy = 0.0;
+                doc.lo = -1000.0;
+                doc.hi = 5000.0;
+                match page {
+                    Page::Book => doc.header("دفتر مالی", false),
+                    Page::Debts => {
+                        doc.header("تعهدات", false);
+                        doc.round(98.0, ic!("bell_fill"), Action::Soon);
+                    }
+                    Page::Settings => doc.header("تنظیمات", false),
+                    Page::Insights => doc.header("تحلیل", true),
+                    Page::Search => doc.header("جستجو", true),
+                    Page::Cats => doc.header("دسته‌بندی‌ها", true),
+                    Page::PickCat => doc.header("انتخاب دسته", true),
+                    Page::Info(n) => doc.header(["راهنما", "امانت‌داری", "درباره‌ی پارا"][n as usize % 3], true),
+                    _ => {}
+                }
             } else {
-                doc.c.frost(&self.blurred, f.x, f.y, f.width, f.height, r, 0.68);
+                match page {
+                    Page::Record => doc.record(cta_y),
+                    Page::DebtForm => doc.debt_form(cta_y),
+                    Page::Pay => doc.pay(cta_y),
+                    Page::CatForm => doc.cat_form(),
+                    Page::Date => doc.date(),
+                    Page::Text => {
+                        let title = match doc.s.text_target {
+                            Target::Note => "یادداشت",
+                            Target::DebtName => "نام",
+                            Target::CatName => "نام دسته",
+                            Target::Search => "جستجو",
+                        };
+                        doc.text_page(kb_y, title)
+                    }
+                    _ => {}
+                }
             }
-            label(&mut doc.c, i, f, false, self.page, self.sample.kind, th);
+            if page == Page::Book {
+                doc.round(46.0, ic!("paintbrush_fill"), Action::Tune);
+            }
+            // عنصرهایی که شیشه نیستند همین‌جا با کارت ساده کشیده می‌شوند.
+            for (i, f) in plain {
+                let r = if i == CARD { 28.0 } else { f.width.min(f.height) / 2.0 } * round;
+                if i == CTA {
+                    doc.c.shadow(f.x, f.y, f.width, f.height, r, 0.28);
+                    let (a, b) = [(0x1066c4, 0x057b86), (0x6b7885, 0x3e4954)][self.settings.palette];
+                    doc.c.grad(f.x, f.y, f.width, f.height, r, a, b);
+                } else {
+                    doc.c.card(f.x, f.y, f.width, f.height, r, 0.84);
+                }
+                label(&mut doc.c, i, f, false, page, th, doc.d, doc.s, &daily, mark, k);
+            }
+        }
+        self.scroll_max = (end - (height - vp_top)).max(0.0);
+        if self.scroll > self.scroll_max {
+            self.scroll = self.scroll_max;
         }
         self.hits = hits;
         self.content = content;
     }
 
-    /// لایه‌ی روی شیشه: نوشته‌ی دکمه‌ها، پیام کوتاه و پنل تنظیم.
+    /// لایه‌ی روی شیشه: نوشته‌ی دکمه‌ها، حباب، پیام کوتاه و پنل تنظیم.
     pub fn draw_overlay(&mut self) {
         let mut overlay = std::mem::replace(&mut self.overlay, Pixmap::new(1, 1).unwrap());
         overlay.fill(tiny_skia::Color::TRANSPARENT);
         let dark = self.settings.dark;
         let th = Th::of(dark);
+        if let (Some(old), true) = (&self.snapshot, self.trans < 1.0) {
+            // صفحه‌ی قبلی محو می‌شود و کمی کنار می‌رود.
+            let e = 1.0 - (1.0 - self.trans).powi(3);
+            let paint = tiny_skia::PixmapPaint { opacity: 1.0 - e, ..Default::default() };
+            overlay.draw_pixmap((e * 36.0 * self.trans_dir * self.scale) as i32, 0, old.as_ref(), &paint, tiny_skia::Transform::identity(), None);
+        }
+        let daily = self.data.daily(self.st.jy, self.st.jm);
+        let mark = self.today_index();
         let mut c = Canvas { px: &mut overlay, ty: &mut self.ty, scale: self.scale, dark };
         for i in 0..ELEMENTS.len() {
             if let Some(f) = self.ids[i].and_then(|id| self.scene.current_frame(id)) {
-                label(&mut c, i, f, true, self.page, self.sample.kind, th);
+                label(&mut c, i, f, true, self.page, th, &self.data, &self.st, &daily, mark, self.anim);
             }
         }
-        if let Some(message) = self.toast.filter(|_| !self.panel) {
-            let y = self.height - self.bottom - 195.0;
-            c.rect(50.0, y, 290.0, 36.0, 18.0, rgba(0x0c2436, 0.93));
-            c.text(message, 195.0, y + 18.0, 12.0, 600, rgb(0xffffff), Center);
+        if self.blob.active() {
+            let full = self.top + BLOB_OPEN;
+            let colors = [[(0x0bb5c2, 0x1470d8), (0x0a8f9a, 0x1b4f9c)], [(0xaab4be, 0x5f6d7b), (0x7d8895, 0x46525e)]][self.settings.palette][dark as usize];
+            self.blob.draw(c.px, self.scale, W, self.blob.h + 140.0, colors, dark);
+            let a = ((self.blob.h - full * 0.55) / (full * 0.35)).clamp(0.0, 1.0);
+            if a > 0.02 {
+                let (a0, b0) = store::month_span(self.st.jy, self.st.jm);
+                let (inc, exp) = self.data.totals(a0, b0);
+                let white = |al: f32| rgba(0xffffff, al * a);
+                let y0 = self.top + 24.0;
+                c.text(&format!("خلاصه‌ی {}", core::MONTHS[self.st.jm as usize - 1]), 366.0, y0, 14.0, 700, white(0.85), Right);
+                let bal = inc as i64 - exp as i64;
+                let n = c.text(&format!("{}{}", if bal < 0 { "−" } else { "" }, money(bal.unsigned_abs())), 366.0, y0 + 42.0, 38.0, 800, white(1.0), Right);
+                c.text("تومان", 356.0 - n, y0 + 48.0, 13.0, 500, white(0.8), Right);
+                let today = mark.map_or(0, |i| daily.get(i).copied().unwrap_or(0));
+                for (right, label, v) in [(366.0, "درآمد", inc), (250.0, "هزینه", exp), (134.0, "خرج امروز", today)] {
+                    c.text(label, right, y0 + 90.0, 11.0, 500, white(0.75), Right);
+                    c.text(&money(v), right, y0 + 110.0, 15.0, 800, white(1.0), Right);
+                }
+            }
+        }
+        if let Some(message) = self.toast.clone().filter(|_| !self.panel) {
+            let w = (message.chars().count() as f32 * 7.4 + 40.0).clamp(150.0, 330.0);
+            let (x, y) = ((W - w) / 2.0, self.height - self.bottom - 200.0);
+            c.rect(x, y, w, 36.0, 18.0, rgba(0x0c2436, 0.93));
+            c.text(&message, W / 2.0, y + 18.0, 12.0, 600, rgb(0xffffff), Center);
         }
         self.panel_hits.clear();
         if self.panel {
@@ -464,6 +768,624 @@ impl Ui {
         self.overlay = overlay;
         self.overlay_dirty = false;
         self.overlay_stale = true;
+    }
+
+    // ------------------------------------------------------------------ لمس
+
+    fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        let inside = |r: &Rect| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
+        if let Some(h) = self.panel_hits.iter().rev().find(|h| inside(&h.0)) {
+            return Some(h.1);
+        }
+        if self.blob.target > 0.0 && y < self.blob.h {
+            return Some(Action::BlobClose);
+        }
+        let element = [CTA, NAV, CHART, SEARCH].into_iter().find(|&i| self.visible(i) && inside(&self.element_rect(i)));
+        element.map(Action::Element).or_else(|| self.hits.iter().rev().find(|h| inside(&h.0)).map(|h| h.1))
+    }
+
+    /// لغزنده راست‌به‌چپ است: کمینه سمت راست.
+    fn slide(&mut self, action: Action, x: f32) {
+        let t = ((350.0 - x) / 310.0).clamp(0.0, 1.0);
+        match action {
+            Action::Slider(i) => {
+                let (_, _, min, max, _) = PARAMS[i];
+                let v = min + (max - min) * t;
+                let v = if i >= FIRST_FLAG { v.round() } else { v };
+                if v != self.settings.p[i] {
+                    self.settings.p[i] = v;
+                    (self.scene_dirty, self.overlay_dirty) = (true, true);
+                }
+            }
+            Action::Layout(k) => {
+                let (_, min, max) = LAYOUT[k];
+                let v = (min + (max - min) * t).round();
+                let cell = &mut self.settings.off[self.picked][k];
+                if v != *cell {
+                    *cell = v;
+                    (self.scene_dirty, self.overlay_dirty) = (true, true);
+                }
+            }
+            // پس‌زمینه سنگین است؛ بعد از برداشتن انگشت کشیده می‌شود.
+            Action::Intensity => {
+                self.settings.intensity = t * 2.0;
+                self.overlay_dirty = true;
+            }
+            Action::Blur => {
+                self.settings.blur = t * 12.0;
+                self.overlay_dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// مرکز ناحیه‌ی لمس یک عمل بر حسب پیکسل؛ برای آزمون.
+    pub fn center(&self, action: Action) -> Option<(f32, f32)> {
+        let rect = match action {
+            Action::Element(i) if self.visible(i) => Some(self.element_rect(i)),
+            _ => self.panel_hits.iter().chain(&self.hits).rev().find(|h| h.1 == action).map(|h| h.0),
+        };
+        rect.map(|r| ((r.x + r.width / 2.0) * self.scale, (r.y + r.height / 2.0) * self.scale))
+    }
+
+    pub fn down(&mut self, px: f32, py: f32) {
+        let (x, y) = (px / self.scale, py / self.scale);
+        self.last_x = x;
+        let action = self.hit(x, y);
+        let in_panel = self.panel && { let r = self.panel_rect(); x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height };
+        self.fling = 0.0;
+        self.press = Some(Press { action, start: (x, y), last: (x, y, Instant::now()), scrolled: false, in_panel, pulling: false });
+        match action {
+            Some(a) if a.is_slider() => self.slide(a, x),
+            Some(Action::Element(_)) => {
+                self.scene.pointer_down(Vec2::new(x, y));
+                self.overlay_dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn moved(&mut self, px: f32, py: f32) {
+        let (x, y) = (px / self.scale, py / self.scale);
+        let Some(mut press) = self.press.take() else { return };
+        let total = y - press.start.1;
+        if let Some(a) = press.action.filter(|a| a.is_slider()) {
+            self.slide(a, x);
+        } else if press.in_panel {
+            // پیمایش فهرست پارامترها از روی نام‌هاست.
+            if self.tab == 0 && total.abs() > ROW * 0.5 {
+                press.start = (x, y);
+                press.scrolled = true;
+                self.pscroll = if total < 0.0 { self.pscroll + 1 } else { self.pscroll.saturating_sub(1) };
+                self.overlay_dirty = true;
+            }
+        } else if self.page.scrolls() && !matches!(press.action, Some(Action::Element(_))) {
+            if total.abs() > 8.0 {
+                press.scrolled = true;
+            }
+            if self.blob.target > 0.0 {
+                if total < -14.0 {
+                    self.blob.target = 0.0;
+                }
+            } else if self.page == Page::Book && self.scroll <= 0.5 && (press.pulling || total > 8.0) {
+                // کشیدن حباب مایع از بالا
+                press.pulling = true;
+                self.blob.held = true;
+                let cap = (self.top + BLOB_OPEN) * 1.1;
+                self.blob.h = cap * (1.0 - (-(total - 8.0).max(0.0) * 0.9 / cap).exp());
+                self.overlay_dirty = true;
+            } else if press.scrolled {
+                let dt = press.last.2.elapsed().as_secs_f32().max(0.004);
+                let dy = y - press.last.1;
+                let next = (self.scroll - dy).clamp(0.0, self.scroll_max);
+                if next != self.scroll {
+                    self.scroll = next;
+                    self.content_dirty = true;
+                    self.scene_dirty |= self.settings.glass[CARD];
+                }
+                self.fling = self.fling * 0.5 - dy / dt * 0.5;
+                press.last = (x, y, Instant::now());
+            }
+        } else if (x - press.start.0).abs() > 12.0 || total.abs() > 12.0 {
+            press.scrolled = true;
+        }
+        self.press = Some(press);
+    }
+
+    fn navigate(&mut self, page: Page, dir: f32) {
+        if self.page == page {
+            return;
+        }
+        self.snapshot = Some(self.content.clone());
+        (self.trans, self.trans_dir) = (0.0, dir);
+        self.page = page;
+        (self.scroll, self.fling, self.anim) = (0.0, 0.0, 0.0);
+        if page != Page::Book {
+            self.blob.target = 0.0;
+        }
+        (self.content_dirty, self.scene_dirty, self.scene_animate) = (true, true, true);
+    }
+    fn go(&mut self, page: Page) {
+        self.stack.push(self.page);
+        self.navigate(page, 1.0);
+    }
+    fn go_tab(&mut self, page: Page) {
+        self.stack.clear();
+        self.navigate(page, 1.0);
+    }
+    fn back(&mut self) {
+        let page = self.stack.pop().unwrap_or(Page::Book);
+        self.navigate(page, -1.0);
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        if self.settings.dark != dark {
+            self.settings.dark = dark;
+            self.invalidate();
+        }
+    }
+
+    fn set_palette(&mut self, palette: usize) {
+        if self.settings.palette != palette {
+            self.settings.palette = palette.min(1);
+            pages::set_palette(self.settings.palette);
+            let tint = [[0.0, 0.28, 0.55], [0.2, 0.25, 0.31]][self.settings.palette];
+            for (k, v) in ["tint_r", "tint_g", "tint_b"].into_iter().zip(tint) {
+                self.settings.set(k, v);
+            }
+            self.invalidate();
+        }
+    }
+
+    /// حرکت‌ها؛ `true` یعنی هنوز فریم تازه می‌خواهیم.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut busy = false;
+        if self.anim < 1.0 {
+            self.anim = (self.anim + dt / 0.4).min(1.0);
+            self.content_dirty = true;
+            busy = true;
+        }
+        if self.trans < 1.0 {
+            self.trans = (self.trans + dt / 0.24).min(1.0);
+            if self.trans >= 1.0 {
+                self.snapshot = None;
+            }
+            self.overlay_dirty = true;
+            busy = true;
+        }
+        if self.fling.abs() > 25.0 && self.press.is_none() {
+            let next = (self.scroll + self.fling * dt).clamp(0.0, self.scroll_max);
+            self.fling *= 0.94f32.powf(dt * 60.0);
+            if next == self.scroll {
+                self.fling = 0.0;
+            } else {
+                self.scroll = next;
+                self.content_dirty = true;
+                self.scene_dirty |= self.settings.glass[CARD];
+                busy = true;
+            }
+        }
+        if self.blob.active() {
+            busy |= self.blob.step(dt);
+            self.overlay_dirty = true;
+        }
+        if self.toast_t > 0.0 {
+            self.toast_t -= dt;
+            if self.toast_t <= 0.0 {
+                self.toast = None;
+                self.overlay_dirty = true;
+            }
+            busy = true;
+        }
+        busy
+    }
+
+    pub fn up(&mut self, px: f32, py: f32) {
+        self.scene.pointer_up();
+        let Some(press) = self.press.take() else { return };
+        let (x, y) = (px / self.scale, py / self.scale);
+        self.last_x = x;
+        if press.pulling {
+            self.blob.held = false;
+            self.blob.target = if self.blob.h > (self.top + BLOB_OPEN) * 0.35 { self.top + BLOB_OPEN } else { 0.0 };
+            self.blob.vel = 0.0;
+            self.overlay_dirty = true;
+            return;
+        }
+        if matches!(press.action, Some(Action::Element(_))) {
+            self.overlay_dirty = true;
+        }
+        if let Some(a) = press.action.filter(|a| a.is_slider()) {
+            match a {
+                Action::Intensity | Action::Blur => self.bg_dirty = true,
+                Action::Layout(_) if !self.settings.glass[self.picked] || self.page == Page::Record => self.content_dirty = true,
+                Action::Slider(i) if PARAMS[i].0 == "roundness" && self.settings.glass.contains(&false) => self.content_dirty = true,
+                _ => {}
+            }
+            self.save_settings();
+            return;
+        }
+        if press.scrolled {
+            if self.fling.abs() < 120.0 {
+                self.fling = 0.0;
+            }
+            return;
+        }
+        if self.hit(x, y) != press.action {
+            return;
+        }
+        let armed = self.st.armed.take();
+        if armed.is_some() {
+            self.content_dirty = true;
+        }
+        if self.toast.take().is_some() {
+            self.overlay_dirty = true;
+        }
+        let Some(action) = press.action else { return };
+        self.dispatch(action, armed == Some(action));
+    }
+
+    fn arm(&mut self, action: Action, message: &str) {
+        self.st.armed = Some(action);
+        self.content_dirty = true;
+        self.say(message);
+    }
+
+    fn amount_mut(&mut self) -> &mut u64 {
+        match self.page {
+            Page::DebtForm => &mut self.st.debt.amount,
+            Page::Pay => &mut self.st.pay_amount,
+            _ => &mut self.st.draft.amount,
+        }
+    }
+
+    fn open_record(&mut self, id: Option<u32>) {
+        let s = &self.st;
+        self.st.draft = match id.and_then(|i| self.data.txs.iter().find(|t| t.id == i)) {
+            Some(t) => Draft { id: Some(t.id), income: t.income, amount: t.amount, cat: t.cat, imp: t.imp, day: t.day, note: t.note.clone() },
+            None => Draft { id: None, income: false, amount: 0, cat: self.data.default_cat(false), imp: 2, day: s.today, note: String::new() },
+        };
+        self.go(Page::Record);
+    }
+
+    fn dispatch(&mut self, action: Action, armed: bool) {
+        match action {
+            Action::Element(NAV) => {
+                let f = self.element_rect(NAV);
+                let x = self.last_x;
+                let cell = ((f.x + f.width - x) / (f.width / 3.0)) as usize;
+                self.go_tab([Page::Book, Page::Debts, Page::Settings][cell.min(2)]);
+            }
+            Action::Element(CHART) => self.go(Page::Insights),
+            Action::Element(SEARCH) => self.go(Page::Search),
+            Action::Element(CTA) => self.cta(),
+            Action::Element(_) => {}
+            Action::Soon => self.say("این بخش هنوز ساخته نشده است"),
+            Action::Back => self.back(),
+            Action::Go(p) => self.go(p),
+            Action::GoTab(p) => self.go_tab(p),
+            Action::BlobClose => {
+                self.blob.target = 0.0;
+                self.overlay_dirty = true;
+            }
+            Action::MonthStep(d) => {
+                let m = self.st.jm - 1 + d;
+                self.st.jy += m.div_euclid(12);
+                self.st.jm = m.rem_euclid(12) + 1;
+                (self.scroll, self.anim, self.content_dirty, self.scene_dirty) = (0.0, 0.0, true, true);
+            }
+            Action::Tune => {
+                (self.panel, self.pscroll) = (true, 0);
+                self.overlay_dirty = true;
+            }
+            Action::Close => {
+                self.panel = false;
+                self.panel_hits.clear();
+                self.overlay_dirty = true;
+            }
+            Action::Move => {
+                self.panel_low = !self.panel_low;
+                self.overlay_dirty = true;
+            }
+            Action::Tab(i) => {
+                (self.tab, self.pscroll) = (i, 0);
+                self.overlay_dirty = true;
+            }
+            Action::Pick(i) => {
+                self.picked = i;
+                self.overlay_dirty = true;
+            }
+            Action::Toggle(i) => {
+                self.settings.glass[i] = !self.settings.glass[i];
+                (self.content_dirty, self.scene_dirty) = (true, true);
+                self.save_settings();
+            }
+            Action::Bg(i) => {
+                self.settings.bg = i;
+                self.bg_dirty = true;
+                self.save_settings();
+            }
+            Action::Theme(i) => {
+                self.set_dark(i == 1);
+                self.save_settings();
+            }
+            Action::Palette(i) => {
+                self.set_palette(i);
+                self.save_settings();
+            }
+            Action::Reset => {
+                self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
+                self.settings.palette = 0;
+                pages::set_palette(0);
+                (self.content_dirty, self.scene_dirty) = (true, true);
+                self.save_settings();
+            }
+            Action::ResetLayout => {
+                self.settings.off = [[0.0; 4]; 5];
+                (self.content_dirty, self.scene_dirty) = (true, true);
+                self.save_settings();
+            }
+            Action::Key(k) => {
+                let n = *self.amount_mut();
+                *self.amount_mut() = match k {
+                    11 => n / 10,
+                    10 if n < 100_000_000 => n * 1000,
+                    d if d < 10 && n < 10_000_000_000 => n * 10 + u64::from(d),
+                    _ => n,
+                };
+                self.content_dirty = true;
+            }
+            Action::Kind(i) => {
+                self.st.draft.income = i == 1;
+                self.st.draft.cat = self.data.default_cat(i == 1);
+                self.content_dirty = true;
+            }
+            Action::Cat(id) => {
+                self.st.draft.cat = id;
+                if self.page == Page::PickCat {
+                    self.back();
+                }
+                self.content_dirty = true;
+            }
+            Action::Importance(i) => (self.st.draft.imp, self.content_dirty) = (i as u8, true),
+            Action::Range(i) => (self.st.range, self.anim, self.content_dirty) = (i, 0.0, true),
+            Action::Filter(i) => (self.st.filter, self.anim, self.content_dirty) = (i, 0.0, true),
+            Action::EditTx(id) => self.open_record(Some(id)),
+            Action::PickDate(debt) => {
+                let day = if debt { self.st.debt.due } else { self.st.draft.day };
+                let (y, m, _) = to_jalali(day);
+                (self.st.date_for_debt, self.st.date_y, self.st.date_m) = (debt, y, m);
+                self.go(Page::Date);
+            }
+            Action::DateMonth(d) => {
+                let m = self.st.date_m - 1 + d;
+                self.st.date_y += m.div_euclid(12);
+                self.st.date_m = m.rem_euclid(12) + 1;
+                self.content_dirty = true;
+            }
+            Action::DateDay(day) => {
+                if self.st.date_for_debt {
+                    self.st.debt.due = day;
+                } else {
+                    self.st.draft.day = day;
+                }
+                self.back();
+            }
+            Action::Field(t) => {
+                self.st.text = match t {
+                    Target::Note => self.st.draft.note.clone(),
+                    Target::DebtName => self.st.debt.name.clone(),
+                    Target::CatName => self.st.cat.name.clone(),
+                    Target::Search => self.st.query.clone(),
+                };
+                (self.st.text_target, self.st.digits) = (t, false);
+                self.go(Page::Text);
+            }
+            Action::Char(c) => {
+                if self.st.text.chars().count() < 40 {
+                    self.st.text.push(c);
+                    self.content_dirty = true;
+                }
+            }
+            Action::Space => {
+                if !self.st.text.is_empty() && !self.st.text.ends_with(' ') {
+                    self.st.text.push(' ');
+                    self.content_dirty = true;
+                }
+            }
+            Action::DelChar => {
+                self.st.text.pop();
+                self.content_dirty = true;
+            }
+            Action::Digits => (self.st.digits, self.content_dirty) = (!self.st.digits, true),
+            Action::DebtType(i) => (self.st.debt.owed_to_me, self.content_dirty) = (i == 1, true),
+            Action::Count(d) => {
+                self.st.debt.count = (self.st.debt.count as i32 + d).clamp(1, 24) as u32;
+                self.content_dirty = true;
+            }
+            Action::PayDebt(id) => {
+                if let Some(d) = self.data.debts.iter().find(|d| d.id == id) {
+                    self.st.pay_amount = if d.installment > 0 { d.installment.min(d.left()) } else { d.left() };
+                    self.st.pay_id = id;
+                    self.go(Page::Pay);
+                }
+            }
+            Action::PayQuick(code) => {
+                if let Some(d) = self.data.debts.iter().find(|d| d.id == self.st.pay_id) {
+                    self.st.pay_amount = if code == 1 { d.installment.min(d.left()) } else { d.left() };
+                    self.content_dirty = true;
+                }
+            }
+            Action::DelDebt(id) => {
+                if armed {
+                    self.data.delete_debt(id);
+                    self.commit();
+                    self.content_dirty = true;
+                } else {
+                    self.arm(action, "برای حذف دوباره بزنید");
+                }
+            }
+            Action::Delete => {
+                if !armed {
+                    self.arm(action, "برای حذف دوباره بزنید");
+                } else if self.page == Page::Record {
+                    if let Some(id) = self.st.draft.id {
+                        self.data.delete_tx(id);
+                    }
+                    self.commit();
+                    self.back();
+                    self.say("حذف شد");
+                } else if let Some(id) = self.st.cat.id {
+                    self.data.delete_cat(id);
+                    self.commit();
+                    self.back();
+                    self.say("دسته حذف شد");
+                }
+            }
+            Action::CatTab(i) => (self.st.cat_income, self.content_dirty) = (i == 1, true),
+            Action::CatKind(i) => (self.st.cat.income, self.content_dirty) = (i == 1, true),
+            Action::Icon(i) => (self.st.cat.icon, self.content_dirty) = (i, true),
+            Action::NewCat => {
+                self.st.cat = CatDraft { id: None, name: String::new(), icon: 8, income: if self.page == Page::PickCat { self.st.draft.income } else { self.st.cat_income } };
+                self.go(Page::CatForm);
+            }
+            Action::EditCat(id) => {
+                if let Some(c) = self.data.cat(id) {
+                    self.st.cat = CatDraft { id: Some(id), name: c.name.clone(), icon: c.icon, income: c.income };
+                    self.go(Page::CatForm);
+                }
+            }
+            Action::Sort => {
+                self.data.sort ^= 1;
+                self.commit();
+                self.content_dirty = true;
+            }
+            Action::Remind => {
+                self.data.remind = !self.data.remind;
+                self.commit();
+                self.content_dirty = true;
+            }
+            Action::Backup => {
+                let ok = self.backup_dir.as_ref().is_some_and(|d| std::fs::write(d.join("para-backup.csv"), self.data.to_csv()).is_ok());
+                self.say(if ok { "پشتیبان در پوشه‌ی برنامه ذخیره شد" } else { "ذخیره‌ی پشتیبان ممکن نشد" });
+            }
+            Action::Restore => {
+                let text = self.backup_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("para-backup.csv")).ok());
+                match text.map(|t| self.data.restore_csv(&t)) {
+                    Some(n) if n > 0 => {
+                        self.commit();
+                        self.content_dirty = true;
+                        self.say(format!("{} مورد بازیابی شد", fa(n)));
+                    }
+                    _ => self.say("فایل پشتیبانی پیدا نشد"),
+                }
+            }
+            Action::Demo => {
+                if self.data.txs.is_empty() && self.data.debts.is_empty() {
+                    self.load_demo();
+                    self.content_dirty = true;
+                    self.say("داده‌ی نمونه اضافه شد");
+                } else {
+                    self.say("فقط وقتی دفتر خالی است");
+                }
+            }
+            Action::Wipe => {
+                if armed {
+                    self.data = Data::default();
+                    self.commit();
+                    self.say("همه‌چیز پاک شد");
+                    self.content_dirty = true;
+                } else {
+                    self.arm(action, "برای پاک کردن دوباره بزنید");
+                }
+            }
+            Action::Slider(_) | Action::Layout(_) | Action::Intensity | Action::Blur | Action::Panel => {}
+        }
+    }
+
+    /// دکمه‌ی اصلی هر صفحه
+    fn cta(&mut self) {
+        let today = self.st.today;
+        match self.page {
+            Page::Book => self.open_record(None),
+            Page::Debts => {
+                self.st.debt = DebtDraft { owed_to_me: false, name: String::new(), amount: 0, due: today + 30, count: 1 };
+                self.go(Page::DebtForm);
+            }
+            Page::Record => {
+                let d = self.st.draft.clone();
+                if d.amount == 0 {
+                    return self.say("مبلغ را وارد کنید");
+                }
+                let tx = Tx { id: d.id.unwrap_or(0), income: d.income, amount: d.amount, cat: d.cat, imp: d.imp, day: d.day, note: d.note };
+                self.data.upsert_tx(tx);
+                self.commit();
+                let (y, m, _) = to_jalali(d.day);
+                (self.st.jy, self.st.jm) = (y, m);
+                self.stack.clear();
+                self.navigate(Page::Book, -1.0);
+                self.say(if d.id.is_some() { "تغییرات ذخیره شد" } else { "تراکنش ثبت شد" });
+            }
+            Page::DebtForm => {
+                let d = self.st.debt.clone();
+                if d.name.trim().is_empty() {
+                    return self.say("نام را وارد کنید");
+                }
+                if d.amount == 0 {
+                    return self.say("مبلغ را وارد کنید");
+                }
+                let installment = if d.count > 1 { d.amount.div_ceil(u64::from(d.count)) } else { 0 };
+                self.data.add_debt(Debt { id: 0, name: d.name, owed_to_me: d.owed_to_me, total: d.amount, paid: 0, due: d.due, installment });
+                self.commit();
+                self.st.filter = 0;
+                self.stack.clear();
+                self.navigate(Page::Debts, -1.0);
+                self.say("تعهد ثبت شد");
+            }
+            Page::Pay => {
+                let paid = self.data.pay(self.st.pay_id, self.st.pay_amount, today);
+                if paid == 0 {
+                    return self.say("مبلغ را وارد کنید");
+                }
+                self.commit();
+                self.back();
+                self.say(format!("{} تومان ثبت شد", money(paid)));
+            }
+            Page::Cats => self.dispatch(Action::NewCat, false),
+            Page::CatForm => {
+                let c = self.st.cat.clone();
+                if c.name.trim().is_empty() {
+                    return self.say("نام دسته را وارد کنید");
+                }
+                match c.id {
+                    Some(id) => {
+                        if let Some(x) = self.data.cats.iter_mut().find(|x| x.id == id) {
+                            (x.name, x.icon) = (c.name, c.icon);
+                        }
+                    }
+                    None => {
+                        let id = self.data.add_cat(&c.name, c.icon, c.income);
+                        if self.stack.last() == Some(&Page::PickCat) || self.stack.contains(&Page::Record) {
+                            self.st.draft.cat = id;
+                        }
+                    }
+                }
+                self.commit();
+                self.back();
+            }
+            Page::Text => {
+                let t = std::mem::take(&mut self.st.text);
+                let t = t.trim().to_string();
+                match self.st.text_target {
+                    Target::Note => self.st.draft.note = t,
+                    Target::DebtName => self.st.debt.name = t,
+                    Target::CatName => self.st.cat.name = t,
+                    Target::Search => self.st.query = t,
+                }
+                self.back();
+            }
+            _ => {}
+        }
     }
 
     fn draw_panel(&mut self, target: &mut Pixmap) {
@@ -497,8 +1419,8 @@ impl Ui {
             0 => {
                 let visible = ((r.height - 70.0) / ROW) as usize;
                 let total = PARAMS.len() + 1;
-                self.scroll = self.scroll.min(total.saturating_sub(visible));
-                for (row, i) in (self.scroll..total).take(visible).enumerate() {
+                self.pscroll = self.pscroll.min(total.saturating_sub(visible));
+                for (row, i) in (self.pscroll..total).take(visible).enumerate() {
                     let y = top + row as f32 * ROW;
                     if i == PARAMS.len() {
                         button(&mut c, &mut hits, Rect::new(80.0, y + 8.0, 230.0, 40.0), "بازگشت به پیش‌فرض", false, th, Action::Reset);
@@ -520,7 +1442,7 @@ impl Ui {
                 if total > visible {
                     let track = visible as f32 * ROW - 8.0;
                     let h = track * visible as f32 / total as f32;
-                    c.rect(13.0, top + (track - h) * self.scroll as f32 / (total - visible) as f32, 3.0, h, 1.5, rgba(th.ink, 0.25));
+                    c.rect(13.0, top + (track - h) * self.pscroll as f32 / (total - visible) as f32, 3.0, h, 1.5, rgba(th.ink, 0.25));
                 }
             }
             1 => {
@@ -557,230 +1479,32 @@ impl Ui {
             }
             _ => {
                 for (i, name) in bg::NAMES.iter().enumerate() {
-                    let rect = Rect::new(198.0 - (i % 2) as f32 * 174.0, top + (i / 2) as f32 * 48.0, 168.0, 42.0);
+                    let rect = Rect::new(198.0 - (i % 2) as f32 * 174.0, top + (i / 2) as f32 * 40.0, 168.0, 34.0);
                     button(&mut c, &mut hits, rect, name, i == self.settings.bg, th, Action::Bg(i));
                 }
-                let y = top + 156.0;
-                c.text("حالت", 362.0, y + 18.0, 13.0, 700, rgb(th.ink), Right);
+                let y = top + 124.0;
+                c.text("حالت", 362.0, y + 16.0, 13.0, 700, rgb(th.ink), Right);
                 for (i, name) in ["روشن", "تیره"].iter().enumerate() {
-                    let rect = Rect::new(150.0 - i as f32 * 126.0, y, 120.0, 36.0);
-                    button(&mut c, &mut hits, rect, name, (i == 1) == dark, th, Action::Theme(i));
+                    button(&mut c, &mut hits, Rect::new(150.0 - i as f32 * 126.0, y, 120.0, 32.0), name, (i == 1) == dark, th, Action::Theme(i));
                 }
-                let y = top + 208.0;
-                c.text("پررنگی پس‌زمینه", 362.0, y + 13.0, 13.0, 700, rgb(th.ink), Right);
-                slider(&mut c, y + 40.0, self.settings.intensity / 2.0, th);
-                hits.push((Rect::new(20.0, y + 24.0, 350.0, 32.0), Action::Intensity));
+                let y = y + 42.0;
+                c.text("رنگ", 362.0, y + 16.0, 13.0, 700, rgb(th.ink), Right);
+                for (i, name) in ["فیروزه‌ای", "نقره‌ای"].iter().enumerate() {
+                    button(&mut c, &mut hits, Rect::new(150.0 - i as f32 * 126.0, y, 120.0, 32.0), name, i == self.settings.palette, th, Action::Palette(i));
+                }
+                let y = y + 44.0;
+                c.text("پررنگی پس‌زمینه", 362.0, y + 10.0, 13.0, 700, rgb(th.ink), Right);
+                slider(&mut c, y + 34.0, self.settings.intensity / 2.0, th);
+                hits.push((Rect::new(20.0, y + 18.0, 350.0, 32.0), Action::Intensity));
+                let y = y + 44.0;
+                c.text("تاری پس‌زمینه", 362.0, y + 10.0, 13.0, 700, rgb(th.ink), Right);
+                slider(&mut c, y + 34.0, self.settings.blur / 12.0, th);
+                hits.push((Rect::new(20.0, y + 18.0, 350.0, 32.0), Action::Blur));
             }
         }
         self.panel_hits = hits;
     }
 
-    fn hit(&self, x: f32, y: f32) -> Option<Action> {
-        let inside = |r: &Rect| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
-        if let Some(h) = self.panel_hits.iter().rev().find(|h| inside(&h.0)) {
-            return Some(h.1);
-        }
-        let element = [CTA, NAV, CHART, SEARCH].into_iter().find(|&i| self.visible(i) && inside(&self.element_rect(i)));
-        element.map(Action::Element).or_else(|| self.hits.iter().rev().find(|h| inside(&h.0)).map(|h| h.1))
-    }
-
-    /// لغزنده راست‌به‌چپ است: کمینه سمت راست.
-    fn slide(&mut self, action: Action, x: f32) {
-        let t = ((350.0 - x) / 310.0).clamp(0.0, 1.0);
-        match action {
-            Action::Slider(i) => {
-                let (_, _, min, max, _) = PARAMS[i];
-                let v = min + (max - min) * t;
-                let v = if i >= FIRST_FLAG { v.round() } else { v };
-                if v != self.settings.p[i] {
-                    self.settings.p[i] = v;
-                    (self.scene_dirty, self.overlay_dirty) = (true, true);
-                }
-            }
-            Action::Layout(k) => {
-                let (_, min, max) = LAYOUT[k];
-                let v = (min + (max - min) * t).round();
-                let cell = &mut self.settings.off[self.picked][k];
-                if v != *cell {
-                    *cell = v;
-                    (self.scene_dirty, self.overlay_dirty) = (true, true);
-                }
-            }
-            // پس‌زمینه سنگین است؛ بعد از برداشتن انگشت کشیده می‌شود.
-            Action::Intensity => {
-                self.settings.intensity = t * 2.0;
-                self.overlay_dirty = true;
-            }
-            _ => {}
-        }
-    }
-
-    /// مرکز ناحیه‌ی لمس یک عمل بر حسب پیکسل؛ برای آزمون.
-    pub fn center(&self, action: Action) -> Option<(f32, f32)> {
-        let rect = match action {
-            Action::Element(i) if self.visible(i) => Some(self.element_rect(i)),
-            _ => self.panel_hits.iter().chain(&self.hits).rev().find(|h| h.1 == action).map(|h| h.0),
-        };
-        rect.map(|r| ((r.x + r.width / 2.0) * self.scale, (r.y + r.height / 2.0) * self.scale))
-    }
-
-    pub fn down(&mut self, px: f32, py: f32) {
-        let (x, y) = (px / self.scale, py / self.scale);
-        let action = self.hit(x, y);
-        self.press = Some(Press { action, start: (x, y), scrolled: false });
-        match action {
-            Some(a) if a.is_slider() => self.slide(a, x),
-            Some(Action::Element(_)) => {
-                self.scene.pointer_down(Vec2::new(x, y));
-                self.overlay_dirty = true;
-            }
-            _ => {}
-        }
-    }
-
-    pub fn moved(&mut self, px: f32, py: f32) {
-        let (x, y) = (px / self.scale, py / self.scale);
-        let Some(press) = self.press.as_mut() else { return };
-        if let Some(a) = press.action.filter(|a| a.is_slider()) {
-            // پیمایش فهرست از روی نام‌هاست، نه روی لغزنده.
-            self.slide(a, x);
-            return;
-        }
-        let dy = y - press.start.1;
-        if self.panel && self.tab == 0 && dy.abs() > ROW * 0.5 {
-            press.start = (x, y);
-            press.scrolled = true;
-            self.scroll = if dy < 0.0 { self.scroll + 1 } else { self.scroll.saturating_sub(1) };
-            self.overlay_dirty = true;
-        } else if (x - press.start.0).abs() > 12.0 || dy.abs() > 12.0 {
-            press.scrolled = true;
-        }
-    }
-
-    fn go(&mut self, page: Page) {
-        if self.page != page {
-            self.page = page;
-            (self.content_dirty, self.scene_dirty) = (true, true);
-        }
-    }
-
-    fn set_dark(&mut self, dark: bool) {
-        if self.settings.dark != dark {
-            self.settings.dark = dark;
-            self.invalidate();
-        }
-    }
-
-    pub fn up(&mut self, px: f32, py: f32) {
-        self.scene.pointer_up();
-        let Some(press) = self.press.take() else { return };
-        let (x, y) = (px / self.scale, py / self.scale);
-        if matches!(press.action, Some(Action::Element(_))) {
-            self.overlay_dirty = true;
-        }
-        if let Some(a) = press.action.filter(|a| a.is_slider()) {
-            match a {
-                Action::Intensity => self.bg_dirty = true,
-                // عنصر غیرشیشه‌ای و صفحه‌کلید در محتوا کشیده می‌شوند.
-                Action::Layout(_) if !self.settings.glass[self.picked] || self.page == Page::Record => self.content_dirty = true,
-                Action::Slider(i) if PARAMS[i].0 == "roundness" && self.settings.glass.contains(&false) => self.content_dirty = true,
-                _ => {}
-            }
-            self.save();
-            return;
-        }
-        if press.scrolled || self.hit(x, y) != press.action {
-            return;
-        }
-        if self.toast.take().is_some() {
-            self.overlay_dirty = true;
-        }
-        let Some(action) = press.action else { return };
-        match action {
-            Action::Element(NAV) => {
-                let f = self.element_rect(NAV);
-                let cell = ((f.x + f.width - x) / (f.width / 3.0)) as usize;
-                self.go([Page::Book, Page::Debts, Page::Settings][cell.min(2)]);
-            }
-            Action::Element(CHART) => self.go(Page::Insights),
-            Action::Element(SEARCH) => self.say("جستجو هنوز ساخته نشده است"),
-            Action::Element(_) if self.page == Page::Book => self.go(Page::Record),
-            Action::Element(_) => self.say("نمونه است؛ چیزی ذخیره نمی‌شود"),
-            Action::Soon => self.say("این بخش هنوز ساخته نشده است"),
-            Action::Back => self.go(Page::Book),
-            Action::Tune => {
-                (self.panel, self.scroll) = (true, 0);
-                self.overlay_dirty = true;
-            }
-            Action::Close => {
-                self.panel = false;
-                self.panel_hits.clear();
-                self.overlay_dirty = true;
-            }
-            Action::Move => {
-                self.panel_low = !self.panel_low;
-                self.overlay_dirty = true;
-            }
-            Action::Tab(i) => {
-                (self.tab, self.scroll) = (i, 0);
-                self.overlay_dirty = true;
-            }
-            Action::Pick(i) => {
-                self.picked = i;
-                self.overlay_dirty = true;
-            }
-            Action::Toggle(i) => {
-                self.settings.glass[i] = !self.settings.glass[i];
-                (self.content_dirty, self.scene_dirty) = (true, true);
-            }
-            Action::Bg(i) => {
-                self.settings.bg = i;
-                self.bg_dirty = true;
-            }
-            Action::Theme(i) => self.set_dark(i == 1),
-            Action::Reset => {
-                self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
-                (self.content_dirty, self.scene_dirty) = (true, true);
-            }
-            Action::ResetLayout => {
-                self.settings.off = [[0.0; 4]; 5];
-                (self.content_dirty, self.scene_dirty) = (true, true);
-            }
-            Action::Key(k) => {
-                let n = self.sample.amount;
-                self.sample.amount = match k {
-                    11 => n / 10,
-                    10 if n < 100_000_000 => n * 1000,
-                    d if d < 10 && n < 10_000_000_000 => n * 10 + u64::from(d),
-                    _ => n,
-                };
-                self.content_dirty = true;
-            }
-            Action::Kind(i) => {
-                self.sample.kind = i;
-                (self.content_dirty, self.overlay_dirty) = (true, true);
-            }
-            Action::Cat(i) => (self.sample.cat, self.content_dirty) = (i, true),
-            Action::Importance(i) => (self.sample.importance, self.content_dirty) = (i, true),
-            Action::Range(i) => (self.sample.range, self.content_dirty) = (i, true),
-            Action::Filter(i) => (self.sample.filter, self.content_dirty) = (i, true),
-            _ => {}
-        }
-        if matches!(action, Action::Toggle(_) | Action::Bg(_) | Action::Theme(_) | Action::Reset | Action::ResetLayout) {
-            self.save();
-        }
-    }
-
-    fn say(&mut self, message: &'static str) {
-        self.toast = Some(message);
-        self.overlay_dirty = true;
-    }
-
-    fn save(&self) {
-        if let Some(path) = &self.path {
-            self.settings.save(path);
-        }
-    }
 }
 
 fn button(c: &mut Canvas, hits: &mut Vec<(Rect, Action)>, r: Rect, name: &str, on: bool, th: Th, action: Action) {
@@ -798,8 +1522,10 @@ fn slider(c: &mut Canvas, y: f32, t: f32, th: Th) {
     c.border(x - 11.0, y - 11.0, 22.0, 22.0, 11.0, rgb(th.turq));
 }
 
-/// نوشته و آیکون هر عنصر؛ روی شیشه یا روی بلور.
-fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, kind: usize, th: Th) {
+
+/// نوشته و آیکون هر عنصر؛ روی شیشه یا روی کارت.
+#[allow(clippy::too_many_arguments)]
+fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, data: &Data, st: &St, daily: &[u64], mark: Option<usize>, k: f32) {
     let (cx, cy) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
     match i {
         NAV => {
@@ -817,9 +1543,15 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, kind: usize
             }
         }
         CTA => {
+            let owed = data.debts.iter().find(|d| d.id == st.pay_id).is_some_and(|d| d.owed_to_me);
             let (text, plus) = match page {
-                Page::Record => (if kind == 0 { "ثبت هزینه" } else { "ثبت درآمد" }, false),
+                Page::Record if st.draft.id.is_some() => ("ذخیره‌ی تغییرات", false),
+                Page::Record => (if st.draft.income { "ثبت درآمد" } else { "ثبت هزینه" }, false),
                 Page::Debts => ("ثبت تعهد جدید", true),
+                Page::DebtForm | Page::CatForm => ("ذخیره", false),
+                Page::Pay => (if owed { "ثبت دریافت" } else { "ثبت پرداخت" }, false),
+                Page::Cats => ("دسته‌ی جدید", true),
+                Page::Text => ("تأیید", false),
                 _ => ("ثبت تراکنش", true),
             };
             let shift = if plus { 11.0 } else { 0.0 };
@@ -830,6 +1562,6 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, kind: usize
         }
         CHART => c.icon(ic!("chart_bar_alt_fill"), cx, cy, 21.0, rgb(th.ink)),
         SEARCH => c.icon(ic!("search"), cx, cy, 21.0, rgb(th.ink)),
-        _ => pages::card(c, f, th, glass),
+        _ => pages::card(c, f, th, glass, daily, mark, k),
     }
 }

@@ -71,12 +71,13 @@ impl App {
         let dt = (now - self.last).as_secs_f32().min(1.0 / 30.0);
         self.last = now;
         let moving = self.ui.scene.update(dt);
-        self.moving = moving;
+        let busy = self.ui.tick(dt);
+        self.moving = moving || busy;
         let view = frame.texture.create_view(&Default::default());
         live.painter.draw(&live.device, &live.queue, &view, &mut self.ui);
         live.queue.present(frame);
         // فقط تا وقتی فنر شیشه حرکت می‌کند فریم تازه می‌خواهیم؛ بیکار یعنی صفر فریم.
-        if moving {
+        if self.moving || self.ui.dirty() {
             live.window.request_redraw();
         }
     }

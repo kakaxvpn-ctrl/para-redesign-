@@ -3,8 +3,12 @@ use crate::paint::{rgb, rgba, Canvas, W};
 use std::f32::consts::{PI, TAU};
 
 pub const NAMES: [&str; 5] = ["اسکناس", "کاشی", "نمودار خرج", "موج ساده", "ارزها"];
-const TURQ: u32 = 0x0bb5c2;
-const BLUE: u32 = 0x1470d8;
+fn turq() -> u32 {
+    [0x0bb5c2, 0x8e9ba8][crate::pages::palette()]
+}
+fn blue() -> u32 {
+    [0x1470d8, 0x5f6d7b][crate::pages::palette()]
+}
 pub const DAILY: [f32; 22] = [0.35, 0.6, 0.25, 0.8, 0.45, 1.0, 0.3, 0.55, 0.2, 0.7, 0.4, 0.65, 0.5, 0.9, 0.3, 0.45, 0.75, 0.35, 0.6, 0.85, 0.4, 0.5];
 
 /// زیر متن‌ها محو، زیر نوار و بالای صفحه پررنگ‌تر.
@@ -16,9 +20,10 @@ fn weight(y: f32, h: f32) -> f32 {
 }
 
 pub fn draw(c: &mut Canvas, kind: usize, h: f32, k: f32) {
-    c.rect(0.0, 0.0, W, h, 0.0, rgb(if c.dark { 0x07141f } else { 0xf6fbfd }));
-    c.glow(400.0, 0.0, 300.0, TURQ, 0.14 * k.min(1.5));
-    c.glow(20.0, h, 300.0, BLUE, 0.14 * k.min(1.5));
+    let base = [[0xf6fbfd, 0x07141f], [0xf6f7f9, 0x0e1216]][crate::pages::palette()][c.dark as usize];
+    c.rect(0.0, 0.0, W, h, 0.0, rgb(base));
+    c.glow(400.0, 0.0, 300.0, turq(), 0.14 * k.min(1.5));
+    c.glow(20.0, h, 300.0, blue(), 0.14 * k.min(1.5));
     match kind {
         0 => guilloche(c, h, k),
         1 => tiles(c, h, k),
@@ -30,7 +35,7 @@ pub fn draw(c: &mut Canvas, kind: usize, h: f32, k: f32) {
 
 /// چند موج بزرگ و آرام.
 fn waves(c: &mut Canvas, h: f32, k: f32) {
-    let layers = [(0.20, 22.0, 0.0, TURQ), (0.44, 30.0, 2.1, BLUE), (0.66, 34.0, 4.0, TURQ), (0.84, 26.0, 1.0, BLUE)];
+    let layers = [(0.20, 22.0, 0.0, turq()), (0.44, 30.0, 2.1, blue()), (0.66, 34.0, 4.0, turq()), (0.84, 26.0, 1.0, blue())];
     for (at, amp, phase, col) in layers {
         let base = h * at;
         let pts: Vec<(f32, f32)> = (0..=78).map(|i| (i as f32 * 5.0, base + amp * (i as f32 / 78.0 * TAU * 1.15 + phase).sin())).collect();
@@ -53,16 +58,16 @@ fn coins(c: &mut Canvas, h: f32, k: f32) {
         svg!("coins/doge"), svg!("coins/ada"), svg!("icons/money_rubl"), svg!("coins/trx"), svg!("coins/ltc"),
         svg!("coins/dot"), svg!("coins/xmr"),
     ];
-    let rows = (h / 82.0) as usize + 1;
+    let rows = (h / 128.0) as usize + 1;
     for row in 0..rows {
-        for col in 0..4 {
-            let n = row * 4 + col;
+        for col in 0..3 {
+            let n = row * 3 + col;
             let jitter = |m: usize| ((n * m + 3) % 11) as f32 - 5.0;
-            let cx = 50.0 + col as f32 * 98.0 + if row % 2 == 0 { -16.0 } else { 26.0 } + jitter(7);
-            let cy = 34.0 + row as f32 * 82.0 + jitter(5) * 2.0;
+            let cx = 70.0 + col as f32 * 125.0 + if row % 2 == 0 { -14.0 } else { 22.0 } + jitter(7);
+            let cy = 50.0 + row as f32 * 128.0 + jitter(5) * 2.0;
             let size = 34.0 + ((n * 13) % 4) as f32 * 7.0;
-            let alpha = a((0.45 * k * weight(cy, h) * 20.0).round() / 20.0);
-            c.icon(marks[(n * 3) % marks.len()], cx, cy, size, rgba(if (row + col) % 2 == 0 { TURQ } else { BLUE }, alpha));
+            let alpha = a((0.4 * k * weight(cy, h) * 20.0).round() / 20.0);
+            c.icon(marks[(n * 3) % marks.len()], cx, cy, size, rgba(if (row + col) % 2 == 0 { turq() } else { blue() }, alpha));
         }
     }
 }
@@ -85,7 +90,7 @@ fn guilloche(c: &mut Canvas, h: f32, k: f32) {
                     (x, y)
                 })
                 .collect();
-            let col = if (i + band) % 2 == 0 { TURQ } else { BLUE };
+            let col = if (i + band) % 2 == 0 { turq() } else { blue() };
             c.path(&pts, 0.8, rgba(col, a(0.42 * k * weight(base, h))), None);
         }
         base += 96.0;
@@ -101,7 +106,7 @@ fn guilloche(c: &mut Canvas, h: f32, k: f32) {
                     (cx + d * t.cos(), cy + d * t.sin())
                 })
                 .collect();
-            c.path(&pts, 0.9, rgba(if ring == 1 { BLUE } else { TURQ }, a(0.55 * k * weight(cy, h))), None);
+            c.path(&pts, 0.9, rgba(if ring == 1 { blue() } else { turq() }, a(0.55 * k * weight(cy, h))), None);
         }
     }
 }
@@ -121,10 +126,10 @@ fn tiles(c: &mut Canvas, h: f32, k: f32) {
                     (cx + r * t.cos(), cy + r * t.sin())
                 })
                 .collect();
-            c.path(&star, 0.0, rgba(TURQ, a(0.10 * k * w)), Some(cy));
-            c.path(&star, 1.6, rgba(if (row + col) % 2 == 0 { TURQ } else { BLUE }, a(0.55 * k * w)), None);
+            c.path(&star, 0.0, rgba(turq(), a(0.10 * k * w)), Some(cy));
+            c.path(&star, 1.6, rgba(if (row + col) % 2 == 0 { turq() } else { blue() }, a(0.55 * k * w)), None);
             let d = 11.0;
-            c.path(&[(cx - d, cy), (cx, cy - d), (cx + d, cy), (cx, cy + d), (cx - d, cy)], 1.2, rgba(BLUE, a(0.4 * k * w)), None);
+            c.path(&[(cx - d, cy), (cx, cy - d), (cx + d, cy), (cx, cy + d), (cx - d, cy)], 1.2, rgba(blue(), a(0.4 * k * w)), None);
         }
     }
 }
@@ -143,7 +148,7 @@ fn chart(c: &mut Canvas, h: f32, k: f32) {
             })
             .collect()
     };
-    let layers = [(150.0, 90.0, 0, TURQ), (185.0, 70.0, 5, BLUE), (h - 190.0, 150.0, 3, TURQ), (h - 110.0, 130.0, 9, BLUE), (h - 30.0, 110.0, 14, TURQ)];
+    let layers = [(150.0, 90.0, 0, turq()), (185.0, 70.0, 5, blue()), (h - 190.0, 150.0, 3, turq()), (h - 110.0, 130.0, 9, blue()), (h - 30.0, 110.0, 14, turq())];
     for (base, amp, shift, col) in layers {
         let pts = layer(base, amp, shift);
         let w = weight(base, h);
