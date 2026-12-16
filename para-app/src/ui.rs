@@ -13,10 +13,10 @@ use tiny_skia::Pixmap;
 /// (کلید ذخیره، نام نمایشی، کمینه، بیشینه، پیش‌فرض)
 pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("refraction", "شکست نور", 0.0, 1.0, 1.0),
-    ("depth", "پهنای لبه", 0.0, 60.0, 30.0),
-    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.6),
-    ("frost", "ماتی", 0.0, 24.0, 3.0),
-    ("specular", "برق لبه", 0.0, 1.0, 0.8),
+    ("depth", "پهنای لبه", 0.0, 60.0, 38.0),
+    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.85),
+    ("frost", "ماتی", 0.0, 24.0, 1.0),
+    ("specular", "برق لبه", 0.0, 1.0, 1.0),
     ("splay", "پخش نور", 0.0, 1.0, 0.4),
     ("rim", "روشنی داخل لبه", 0.0, 1.0, 0.35),
     ("rim_shade", "سایه‌ی زیر لبه", 0.0, 0.5, 0.1),
@@ -25,7 +25,7 @@ pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("shadow_opacity", "پررنگی سایه", 0.0, 0.6, 0.14),
     ("shadow_blur", "نرمی سایه", 0.0, 50.0, 22.0),
     ("shadow_y", "فاصله‌ی سایه", 0.0, 30.0, 8.0),
-    ("tint", "رنگ دکمه‌ی ثبت", 0.0, 1.0, 0.85),
+    ("tint", "رنگ دکمه‌ی ثبت", 0.0, 1.0, 0.0),
     ("tint_all", "رنگ بقیه‌ی شیشه‌ها", 0.0, 1.0, 0.0),
     ("tint_r", "رنگ: قرمز", 0.0, 1.0, 0.0),
     ("tint_g", "رنگ: سبز", 0.0, 1.0, 0.48),
@@ -36,8 +36,8 @@ pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("dim", "تیرگی پشت", 0.0, 1.0, 0.0),
     ("lift", "بالا بردن روشنی", 0.0, 0.5, 0.02),
     ("luminance", "روشنایی هدف", 0.0, 1.0, 0.96),
-    ("luminance_mix", "شدت روشنایی هدف", 0.0, 1.0, 0.1),
-    ("lighten", "سفیدی", 0.0, 1.0, 0.14),
+    ("luminance_mix", "شدت روشنایی هدف", 0.0, 1.0, 0.0),
+    ("lighten", "سفیدی", 0.0, 1.0, 0.04),
     ("darken", "تیره کردن", 0.0, 1.0, 0.0),
     ("darken_to", "خاکستریِ تیره‌کردن", 0.0, 1.0, 1.0),
     ("dark_mix", "تیرگی شیشه در حالت تیره", 0.0, 1.0, 0.45),
@@ -83,11 +83,15 @@ impl Default for Settings {
 impl Settings {
     fn load(path: &PathBuf) -> Self {
         let mut s = Self::default();
+        let mut ver = 0.0;
         for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let Ok(v) = v.parse::<f32>() else { continue };
             if !v.is_finite() {
                 continue;
+            }
+            if k == "ver" {
+                ver = v;
             }
             if let Some(i) = PARAMS.iter().position(|p| p.0 == k) {
                 s.p[i] = v.clamp(PARAMS[i].2, PARAMS[i].3);
@@ -111,10 +115,15 @@ impl Settings {
                 s.blur = v.clamp(0.0, 12.0);
             }
         }
+        if ver < 2.0 {
+            // پارامترهای شیشه‌ی نسخه‌های قبل کنار گذاشته می‌شود تا شیشه‌ی خالص جدید دیده شود.
+            s.p = std::array::from_fn(|i| PARAMS[i].4);
+            s.glass = Self::default().glass;
+        }
         s
     }
     fn save(&self, path: &PathBuf) {
-        let mut out = format!("bg={}\nintensity={}\ndark={}\npalette={}\nblur={}\n", self.bg, self.intensity, self.dark as u8, self.palette, self.blur);
+        let mut out = format!("ver=2\nbg={}\nintensity={}\ndark={}\npalette={}\nblur={}\n", self.bg, self.intensity, self.dark as u8, self.palette, self.blur);
         for (i, p) in PARAMS.iter().enumerate() {
             out += &format!("{}={}\n", p.0, self.p[i]);
         }
@@ -157,7 +166,7 @@ impl Settings {
             tint: if g("tint_all") > 0.0 { color(g("tint_all")) } else { None },
             dim: g("dim"),
         };
-        if primary {
+        if primary && g("tint") > 0.0 {
             // دکمه‌ی اصلی سفید نمی‌شود تا نوشته‌ی سفیدش خوانا بماند.
             let deep = Tone { luminance_mix: 0.0, lighten: 0.0, darken_to: 0.35, darken: 0.35, ..light };
             let night = Tone { darken_to: 1.0, darken: 0.0, ..deep };
@@ -1556,9 +1565,10 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, dat
                 _ => ("ثبت تراکنش", true),
             };
             let shift = if plus { 11.0 } else { 0.0 };
-            let w = c.text(text, cx - shift, cy, 16.0, 800, rgb(0xffffff), Center);
+            let fg = if glass { th.ink } else { 0xffffff };
+            let w = c.text(text, cx - shift, cy, 16.0, 800, rgb(fg), Center);
             if plus {
-                c.icon(ic!("plus"), cx + w / 2.0 + 14.0 - shift, cy, 17.0, rgb(0xffffff));
+                c.icon(ic!("plus"), cx + w / 2.0 + 14.0 - shift, cy, 17.0, rgb(fg));
             }
         }
         CHART => c.icon(ic!("chart_bar_alt_fill"), cx, cy, 21.0, rgb(th.ink)),

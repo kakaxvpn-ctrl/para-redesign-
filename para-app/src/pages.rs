@@ -579,9 +579,8 @@ impl Doc<'_> {
             self.rect(354.0 - 318.0 * f * e, y + 76.0, 318.0 * f * e, 7.0, 3.5, rgb(th.deep));
             self.text(&format!("{}٪ از {}", fa((f * 100.0).round() as u32), money(dbt.total)), 354.0, y + 98.0, 12.0, 500, th.muted, Right);
             if !dbt.settled() {
-                self.rect(32.0, y + 108.0, 150.0, 40.0, 20.0, rgba(th.blue, 0.2));
-                self.rect(33.0, y + 109.0, 148.0, 19.0, 9.5, rgba(0xffffff, if self.c.dark { 0.1 } else { 0.45 }));
-                self.c.border(32.0, y + 108.0 + self.oy, 150.0, 40.0, 20.0, rgba(if self.c.dark { 0xffffff } else { th.blue }, 0.4));
+                self.rect(32.0, y + 108.0, 150.0, 40.0, 20.0, rgba(0xffffff, if self.c.dark { 0.08 } else { 0.5 }));
+                self.c.border(32.0, y + 108.0 + self.oy, 150.0, 40.0, 20.0, rgba(if self.c.dark { 0xffffff } else { 0x000000 }, 0.12));
                 self.text(if dbt.owed_to_me { "ثبت دریافت" } else { "ثبت پرداخت" }, 107.0, y + 128.0, 13.0, 800, th.deep, Center);
                 self.hit(32.0, y + 108.0, 150.0, 40.0, Action::PayDebt(dbt.id));
             }
