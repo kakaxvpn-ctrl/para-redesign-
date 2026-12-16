@@ -122,6 +122,10 @@ impl<'a> Canvas<'a> {
     }
     /// کارت ساده: سایه، پرشدگی و خط نازک. روی لیست‌های پیمایشی بدون هزینه‌ی بلور.
     pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32) {
+        if crate::pages::palette() == 2 {
+            self.rect(x, y, w, h, r, if self.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) });
+            return;
+        }
         self.shadow(x, y, w, h, r, 0.09);
         let (fill, line) = if self.dark { (rgba(0x14303f, alpha), rgba(0xffffff, 0.08)) } else { (rgba(0xffffff, alpha), rgba(0xffffff, 0.95)) };
         self.rect(x, y, w, h, r, fill);

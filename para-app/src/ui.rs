@@ -28,8 +28,8 @@ pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("tint", "رنگ دکمه‌ی ثبت", 0.0, 1.0, 0.85),
     ("tint_all", "رنگ بقیه‌ی شیشه‌ها", 0.0, 1.0, 0.0),
     ("tint_r", "رنگ: قرمز", 0.0, 1.0, 0.0),
-    ("tint_g", "رنگ: سبز", 0.0, 1.0, 0.28),
-    ("tint_b", "رنگ: آبی", 0.0, 1.0, 0.55),
+    ("tint_g", "رنگ: سبز", 0.0, 1.0, 0.48),
+    ("tint_b", "رنگ: آبی", 0.0, 1.0, 1.0),
     ("roundness", "گردی گوشه‌ها", 0.0, 1.0, 1.0),
     ("smoothing", "نرمی انحنای گوشه", 0.0, 1.0, 0.6),
     ("merge", "چسبیدن شیشه‌ها به هم", 0.0, 40.0, 6.0),
@@ -76,7 +76,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { p: std::array::from_fn(|i| PARAMS[i].4), glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 0, intensity: 1.0, dark: false, palette: 0, blur: 3.0 }
+        Self { p: std::array::from_fn(|i| PARAMS[i].4), glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 5, intensity: 1.0, dark: false, palette: 2, blur: 3.0 }
     }
 }
 
@@ -106,7 +106,7 @@ impl Settings {
             } else if k == "dark" {
                 s.dark = v != 0.0;
             } else if k == "palette" {
-                s.palette = (v as usize).min(1);
+                s.palette = (v as usize).min(2);
             } else if k == "blur" {
                 s.blur = v.clamp(0.0, 12.0);
             }
@@ -698,7 +698,7 @@ impl Ui {
                 let r = if i == CARD { 28.0 } else { f.width.min(f.height) / 2.0 } * round;
                 if i == CTA {
                     doc.c.shadow(f.x, f.y, f.width, f.height, r, 0.28);
-                    let (a, b) = [(0x1066c4, 0x057b86), (0x6b7885, 0x3e4954)][self.settings.palette];
+                    let (a, b) = [(0x1066c4, 0x057b86), (0x6b7885, 0x3e4954), (0x2f8cff, 0x007aff)][self.settings.palette];
                     doc.c.grad(f.x, f.y, f.width, f.height, r, a, b);
                 } else {
                     doc.c.card(f.x, f.y, f.width, f.height, r, 0.84);
@@ -736,7 +736,7 @@ impl Ui {
         }
         if self.blob.active() {
             let full = self.top + BLOB_OPEN;
-            let colors = [[(0x0bb5c2, 0x1470d8), (0x0a8f9a, 0x1b4f9c)], [(0xaab4be, 0x5f6d7b), (0x7d8895, 0x46525e)]][self.settings.palette][dark as usize];
+            let colors = [[(0x0bb5c2, 0x1470d8), (0x0a8f9a, 0x1b4f9c)], [(0xaab4be, 0x5f6d7b), (0x7d8895, 0x46525e)], [(0x5ac8fa, 0x007aff), (0x3a9bdc, 0x0a84ff)]][self.settings.palette][dark as usize];
             self.blob.draw(c.px, self.scale, W, self.blob.h + 140.0, colors, dark);
             let a = ((self.blob.h - full * 0.55) / (full * 0.35)).clamp(0.0, 1.0);
             if a > 0.02 {
@@ -927,9 +927,9 @@ impl Ui {
 
     fn set_palette(&mut self, palette: usize) {
         if self.settings.palette != palette {
-            self.settings.palette = palette.min(1);
+            self.settings.palette = palette.min(2);
             pages::set_palette(self.settings.palette);
-            let tint = [[0.0, 0.28, 0.55], [0.2, 0.25, 0.31]][self.settings.palette];
+            let tint = [[0.0, 0.28, 0.55], [0.2, 0.25, 0.31], [0.0, 0.48, 1.0]][self.settings.palette];
             for (k, v) in ["tint_r", "tint_g", "tint_b"].into_iter().zip(tint) {
                 self.settings.set(k, v);
             }
@@ -1115,8 +1115,8 @@ impl Ui {
             }
             Action::Reset => {
                 self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
-                self.settings.palette = 0;
-                pages::set_palette(0);
+                self.settings.palette = 2;
+                pages::set_palette(2);
                 (self.content_dirty, self.scene_dirty) = (true, true);
                 self.save_settings();
             }
@@ -1489,8 +1489,9 @@ impl Ui {
                 }
                 let y = y + 42.0;
                 c.text("رنگ", 362.0, y + 16.0, 13.0, 700, rgb(th.ink), Right);
-                for (i, name) in ["فیروزه‌ای", "نقره‌ای"].iter().enumerate() {
-                    button(&mut c, &mut hits, Rect::new(150.0 - i as f32 * 126.0, y, 120.0, 32.0), name, i == self.settings.palette, th, Action::Palette(i));
+                for (i, name) in ["سیستمی", "فیروزه‌ای", "نقره‌ای"].iter().enumerate() {
+                    let i = [2, 0, 1][i];
+                    button(&mut c, &mut hits, Rect::new(262.0 - [1, 2, 0][i] as f32 * 108.0, y, 100.0, 32.0), name, i == self.settings.palette, th, Action::Palette(i));
                 }
                 let y = y + 44.0;
                 c.text("پررنگی پس‌زمینه", 362.0, y + 10.0, 13.0, 700, rgb(th.ink), Right);

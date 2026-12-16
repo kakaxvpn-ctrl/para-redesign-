@@ -21,6 +21,8 @@ pub const ICONS: [&str; 16] = [
 pub const IMP: [&str; 3] = ["غیرضروری", "نیمه‌ضروری", "ضروری"];
 
 /// رنگ‌های حالت روشن و تیره.
+pub const TINTS: [u32; 16] = [0xff9500, 0x007aff, 0xff3b30, 0x34c759, 0xaf52de, 0xff2d55, 0x5ac8fa, 0x8e8e93, 0xffcc00, 0x30b0c7, 0x5856d6, 0xa2845e, 0xff6482, 0x32ade6, 0x00c7be, 0xbf5af2];
+
 #[derive(Clone, Copy)]
 pub struct Th {
     pub ink: u32,
@@ -47,6 +49,13 @@ pub fn palette() -> usize {
 
 impl Th {
     pub fn of(dark: bool) -> Self {
+        if palette() == 2 {
+            return if dark {
+                Self { ink: 0xffffff, muted: 0x9b9ba1, deep: 0x0a84ff, turq: 0x64d2ff, blue: 0x0a84ff, gain: 0x32d74b, due: 0xff6961, soft: 0x767680, surface: 0x1c1c1e, solid: 0x0a84ff }
+            } else {
+                Self { ink: 0x000000, muted: 0x6c6c70, deep: 0x0062cc, turq: 0x5ac8fa, blue: 0x007aff, gain: 0x1e8e3e, due: 0xd70015, soft: 0x767680, surface: 0xffffff, solid: 0x007aff }
+            };
+        }
         if palette() == 1 {
             return if dark {
                 Self { ink: 0xeef1f4, muted: 0xa3adb7, deep: 0xc4ccd4, turq: 0x9aa6b2, blue: 0x8190a0, gain: 0x6fcf9f, due: 0xff8f84, soft: 0xcdd5dd, surface: 0x2a323a, solid: 0x56626e }
@@ -184,6 +193,7 @@ impl Doc<'_> {
         }
     }
     fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let r = if palette() == 2 { r.min(h / 2.0).min(18.0) } else { r };
         if self.on(y - 20.0, h + 40.0) {
             self.c.card(x, y + self.oy, w, h, r, if self.th.surface == 0xffffff { 0.84 } else { 0.9 });
         }
@@ -201,6 +211,11 @@ impl Doc<'_> {
         }
     }
     fn badge(&mut self, cx: f32, cy: f32, size: f32, svg: &'static str, hue: u32) {
+        if palette() == 2 {
+            self.rect(cx - size / 2.0, cy - size / 2.0, size, size, size * 0.26, rgb(hue));
+            self.icon(svg, cx, cy, size * 0.56, rgb(0xffffff));
+            return;
+        }
         self.rect(cx - size / 2.0, cy - size / 2.0, size, size, size * 0.32, rgba(hue, 0.15));
         self.icon(svg, cx, cy, size * 0.52, rgb(hue));
     }
@@ -211,6 +226,12 @@ impl Doc<'_> {
     /// دکمه‌ی گرد کوچک
     pub fn round(&mut self, cx: f32, svg: &'static str, a: Action) {
         let cy = self.cy;
+        if palette() == 2 {
+            self.c.rect(cx - 18.0, cy - 18.0, 36.0, 36.0, 18.0, rgba(0x767680, 0.14));
+            self.c.icon(svg, cx, cy, 18.0, rgb(self.th.blue));
+            self.hits.push((Rect::new(cx - 24.0, cy - 24.0, 48.0, 48.0), a));
+            return;
+        }
         self.c.card(cx - 22.0, cy - 22.0, 44.0, 44.0, 22.0, 0.85);
         self.c.icon(svg, cx, cy, 20.0, rgb(self.th.deep));
         self.hits.push((Rect::new(cx - 24.0, cy - 24.0, 48.0, 48.0), a));
@@ -222,6 +243,19 @@ impl Doc<'_> {
     }
     fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, labels: &[&str], on: usize, action: fn(usize) -> Action) {
         let th = self.th;
+        if palette() == 2 {
+            self.rect(x, y, w, h, 9.0, rgba(0x767680, 0.14));
+            let cell = (w - 4.0) / labels.len() as f32;
+            for (i, l) in labels.iter().enumerate() {
+                let cx = x + w - 2.0 - cell * (i as f32 + 1.0);
+                if i == on {
+                    self.rect(cx, y + 2.0, cell, h - 4.0, 7.0, if self.c.dark { rgb(0x636366) } else { rgb(0xffffff) });
+                }
+                self.text(l, cx + cell / 2.0, y + h / 2.0, 13.0, if i == on { 800 } else { 600 }, th.ink, Center);
+                self.hit(cx, y, cell, h, action(i));
+            }
+            return;
+        }
         self.card(x, y, w, h, h / 2.0);
         self.rect(x, y, w, h, h / 2.0, rgba(th.soft, 0.07));
         let cell = (w - 6.0) / labels.len() as f32;
@@ -240,7 +274,7 @@ impl Doc<'_> {
             self.text(title, 195.0, self.cy, 17.0, 800, th.ink, Center);
             self.round(344.0, ic!("chevron_right"), Action::Back);
         } else {
-            self.text(title, 366.0, self.cy, 22.0, 800, th.ink, Right);
+            self.text(title, 366.0, self.cy + if palette() == 2 { 4.0 } else { 0.0 }, if palette() == 2 { 30.0 } else { 22.0 }, 800, th.ink, Right);
         }
         self.round(46.0, ic!("paintbrush_fill"), Action::Tune);
     }
@@ -283,7 +317,8 @@ impl Doc<'_> {
         let th = self.th;
         self.card(16.0, y, 358.0, 64.0, 22.0);
         let icon = ICONS[self.d.cat(t.cat).map_or(8, |c| c.icon).min(15)];
-        self.badge(341.0, y + 32.0, 42.0, icon, if t.income { th.gain } else { th.blue });
+        let hue = if palette() == 2 { if t.income { 0x34c759 } else { TINTS[self.d.cat(t.cat).map_or(8, |c| c.icon).min(15)] } } else if t.income { th.gain } else { th.blue };
+        self.badge(341.0, y + 32.0, 42.0, icon, hue);
         self.text(self.d.cat_name(t.cat), 310.0, y + 22.0, 15.0, 700, th.ink, Right);
         let sub = match (t.note.is_empty(), t.income) {
             (true, true) => "درآمد".to_string(),

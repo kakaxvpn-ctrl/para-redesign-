@@ -2,12 +2,12 @@
 use crate::paint::{rgb, rgba, Canvas, W};
 use std::f32::consts::{PI, TAU};
 
-pub const NAMES: [&str; 5] = ["اسکناس", "کاشی", "نمودار خرج", "موج ساده", "ارزها"];
+pub const NAMES: [&str; 6] = ["اسکناس", "کاشی", "نمودار خرج", "موج ساده", "ارزها", "ساده"];
 fn turq() -> u32 {
-    [0x0bb5c2, 0x8e9ba8][crate::pages::palette()]
+    [0x0bb5c2, 0x8e9ba8, 0x8e8e93][crate::pages::palette()]
 }
 fn blue() -> u32 {
-    [0x1470d8, 0x5f6d7b][crate::pages::palette()]
+    [0x1470d8, 0x5f6d7b, 0x8e8e93][crate::pages::palette()]
 }
 pub const DAILY: [f32; 22] = [0.35, 0.6, 0.25, 0.8, 0.45, 1.0, 0.3, 0.55, 0.2, 0.7, 0.4, 0.65, 0.5, 0.9, 0.3, 0.45, 0.75, 0.35, 0.6, 0.85, 0.4, 0.5];
 
@@ -20,11 +20,14 @@ fn weight(y: f32, h: f32) -> f32 {
 }
 
 pub fn draw(c: &mut Canvas, kind: usize, h: f32, k: f32) {
-    let base = [[0xf6fbfd, 0x07141f], [0xf6f7f9, 0x0e1216]][crate::pages::palette()][c.dark as usize];
+    let base = [[0xf6fbfd, 0x07141f], [0xf6f7f9, 0x0e1216], [0xf2f2f7, 0x000000]][crate::pages::palette()][c.dark as usize];
     c.rect(0.0, 0.0, W, h, 0.0, rgb(base));
-    c.glow(400.0, 0.0, 300.0, turq(), 0.14 * k.min(1.5));
-    c.glow(20.0, h, 300.0, blue(), 0.14 * k.min(1.5));
+    if crate::pages::palette() != 2 {
+        c.glow(400.0, 0.0, 300.0, turq(), 0.14 * k.min(1.5));
+        c.glow(20.0, h, 300.0, blue(), 0.14 * k.min(1.5));
+    }
     match kind {
+        5 => {}
         0 => guilloche(c, h, k),
         1 => tiles(c, h, k),
         2 => chart(c, h, k),
