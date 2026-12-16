@@ -722,7 +722,7 @@ impl Ui {
         let th = Th::of(dark);
         if let (Some(old), true) = (&self.snapshot, self.trans < 1.0) {
             // صفحه‌ی قبلی محو می‌شود و کمی کنار می‌رود.
-            let e = 1.0 - (1.0 - self.trans).powi(3);
+            let e = crate::motion::page(self.trans);
             let paint = tiny_skia::PixmapPaint { opacity: 1.0 - e, ..Default::default() };
             overlay.draw_pixmap((e * 36.0 * self.trans_dir * self.scale) as i32, 0, old.as_ref(), &paint, tiny_skia::Transform::identity(), None);
         }
@@ -946,7 +946,7 @@ impl Ui {
             busy = true;
         }
         if self.trans < 1.0 {
-            self.trans = (self.trans + dt / 0.24).min(1.0);
+            self.trans = (self.trans + dt / 0.32).min(1.0);
             if self.trans >= 1.0 {
                 self.snapshot = None;
             }

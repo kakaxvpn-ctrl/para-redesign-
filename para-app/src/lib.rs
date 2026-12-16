@@ -3,6 +3,7 @@ mod bg;
 mod blob;
 pub mod core;
 pub mod gpu;
+pub mod motion;
 pub mod pages;
 mod paint;
 pub mod store;
