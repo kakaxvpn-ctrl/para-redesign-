@@ -332,7 +332,7 @@ impl Doc<'_> {
     }
 
     pub fn book(&mut self) {
-        let (th, s, e) = (self.th, self.s, self.ease());
+        let (th, s) = (self.th, self.s);
         let (a, b) = month_span(s.jy, s.jm);
         let (inc, exp) = self.d.totals(a, b);
         self.text(&format!("{} {}", MONTHS[s.jm as usize - 1], fa(s.jy)), 195.0, 24.0, 18.0, 800, th.ink, Center);

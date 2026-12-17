@@ -5,7 +5,7 @@ use crate::core::{self, fa, money, to_jalali};
 use crate::pages::{self, ic, CatDraft, DebtDraft, Doc, Draft, Page, St, Target, Th};
 use crate::store::{self, Data, Debt, Tx};
 use crate::paint::{blur, rgb, rgba, Align::*, Canvas, Type, W};
-use liquid_rust::{Color as Lc, ContainerId, Glass, GlassId, Material, Rect, Scene, Shadow, Shape, Spring, Tone, Vec2};
+use liquid_rust::{Color as Lc, ContainerId, Glass, GlassId, Material, Rect, Scene, Shadow, Shape, Tone, Vec2};
 use std::path::PathBuf;
 use std::time::Instant;
 use tiny_skia::Pixmap;
@@ -14,7 +14,7 @@ use tiny_skia::Pixmap;
 pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("refraction", "شکست نور", 0.0, 1.0, 1.0),
     ("depth", "پهنای لبه", 0.0, 60.0, 38.0),
-    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.85),
+    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.6),
     ("frost", "ماتی", 0.0, 24.0, 1.0),
     ("specular", "برق لبه", 0.0, 1.0, 1.0),
     ("splay", "پخش نور", 0.0, 1.0, 0.4),
@@ -143,6 +143,15 @@ impl Settings {
     fn get(&self, key: &str) -> f32 {
         self.p[PARAMS.iter().position(|p| p.0 == key).expect("param")]
     }
+    /// عدسی تب: همان شیشه‌ی خالص، با کمی سفیدی بی‌رنگ تا روی نوار دیده شود.
+    fn lens_material(&self) -> Material {
+        let mut m = self.material(false);
+        m.tint = Some(if self.dark { Lc { r: 1.0, g: 1.0, b: 1.0, a: 0.2 } } else { Lc { r: 0.35, g: 0.38, b: 0.45, a: 0.16 } });
+        m.depth = 18.0;
+        m.frost = 0.0;
+        m.shadow = Shadow { offset_y: 2.0, blur: 8.0, opacity: 0.1 };
+        m
+    }
     fn material(&self, primary: bool) -> Material {
         let g = |k| self.get(k);
         let light = Tone { lift: g("lift"), luminance: g("luminance"), luminance_mix: g("luminance_mix"), lighten: g("lighten"), darken_to: g("darken_to"), darken: g("darken") };
@@ -270,6 +279,8 @@ pub struct Ui {
     stack: Vec<Page>,
     container: Option<ContainerId>,
     ids: [Option<GlassId>; ELEMENTS.len()],
+    /// عدسی شیشه‌ای لغزنده‌ی زیر تب انتخاب‌شده
+    lens: Option<GlassId>,
     path: Option<PathBuf>,
     data_path: Option<PathBuf>,
     backup_dir: Option<PathBuf>,
@@ -295,6 +306,7 @@ pub struct Ui {
     fling: f32,
     anim: f32,
     snapshot: Option<Pixmap>,
+    snap_new: bool,
     trans: f32,
     trans_dir: f32,
     blob: Blob,
@@ -348,6 +360,7 @@ impl Ui {
             stack: Vec::new(),
             container: None,
             ids: [None; 5],
+            lens: None,
             backup_dir: path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())),
             path,
             data_path,
@@ -371,8 +384,9 @@ impl Ui {
             scroll: 0.0,
             scroll_max: 0.0,
             fling: 0.0,
-            anim: 0.0,
+            anim: 1.0,
             snapshot: None,
+            snap_new: false,
             trans: 1.0,
             trans_dir: 1.0,
             blob: Blob::default(),
@@ -424,6 +438,7 @@ impl Ui {
         self.scene_animate = false;
         self.container = None;
         self.ids = [None; 5];
+        self.lens = None;
         self.scene = Scene::new();
     }
 
@@ -431,6 +446,20 @@ impl Ui {
         self.bg_dirty || self.content_dirty || self.scene_dirty || self.overlay_dirty
     }
 
+    /// عکس صفحه‌ی قبل را یک بار به GPU می‌دهد.
+    pub fn take_snapshot(&mut self) -> Option<Pixmap> {
+        self.snap_new.then(|| self.snapshot.clone()).flatten().inspect(|_| self.snap_new = false)
+    }
+    /// جابه‌جایی (پیکسل) و شفافیت عکس صفحه‌ی قبل؛ `None` یعنی جابه‌جایی تمام شده.
+    pub fn transition(&self) -> Option<(f32, f32)> {
+        (self.snapshot.is_some() && self.trans < 1.0).then(|| {
+            let e = crate::motion::page(self.trans);
+            (e * 36.0 * self.trans_dir * self.scale, 1.0 - e)
+        })
+    }
+    pub fn lens_debug(&self) -> Option<(liquid_rust::Rect, bool)> {
+        self.lens.map(|id| (self.scene.current_frame(id).unwrap_or_default(), self.scene.glass(id).is_some()))
+    }
     pub fn overlay_dirty(&self) -> bool {
         self.overlay_dirty
     }
@@ -530,12 +559,13 @@ impl Ui {
 
     /// صحنه‌ی شیشه را با آن‌چه باید باشد هماهنگ می‌کند؛ عنصرهای تازه از عنصر دیگری مایع‌وار بیرون می‌آیند.
     fn sync_scene(&mut self) {
-        let animate = std::mem::take(&mut self.scene_animate);
+        let _animate = std::mem::take(&mut self.scene_animate);
         let s = &self.settings;
         let merge = s.get("merge");
         if self.container.is_some() != (merge > 0.0) {
             self.scene = Scene::new();
             self.ids = [None; 5];
+            self.lens = None;
             self.container = None;
         }
         let scene = &mut self.scene;
@@ -552,7 +582,7 @@ impl Ui {
             }
         }
         let want: [Option<Rect>; 5] = std::array::from_fn(|i| (self.visible(i) && self.settings.glass[i]).then(|| self.element_rect(i)));
-        let anchor = (0..5).find(|&i| self.ids[i].is_some() && want[i].is_some()).and_then(|i| self.ids[i]);
+        let _anchor = (0..5).find(|&i| self.ids[i].is_some() && want[i].is_some()).and_then(|i| self.ids[i]);
         let first = self.ids.iter().all(Option::is_none);
         for i in 0..ELEMENTS.len() {
             let material = self.settings.material(i == CTA);
@@ -561,17 +591,10 @@ impl Ui {
                 (Some(id), Some(r), Some(shape)) => {
                     self.scene.set_material(id, material);
                     self.scene.set_shape(id, shape);
-                    if animate {
-                        self.scene.set_frame_with(id, r, Spring::SNAPPY);
-                    } else {
-                        self.scene.place(id, r);
-                    }
+                    self.scene.place(id, r);
                 }
                 (Some(id), None, _) => {
-                    match anchor {
-                        Some(a) if animate => self.scene.collapse_into(id, a, Spring::SNAPPY),
-                        _ => self.scene.remove(id),
-                    }
+                    self.scene.remove(id);
                     self.ids[i] = None;
                 }
                 (None, Some(r), Some(shape)) => {
@@ -582,13 +605,38 @@ impl Ui {
                     if let Some(c) = self.container {
                         glass = glass.container(c);
                     }
-                    self.ids[i] = Some(match anchor {
-                        Some(a) if animate => self.scene.expand_from(a, glass, Spring::SNAPPY),
-                        _ => self.scene.add(glass),
-                    });
+                    self.ids[i] = Some(self.scene.add(glass));
                 }
                 _ => {}
             }
+        }
+        // عدسی تب انتخاب‌شده: تنها شیشه‌ای که حرکت می‌کند، و فقط هنگام عوض شدن تب.
+        let lens_rect = (self.ids[NAV].is_some() && self.settings.glass[NAV]).then(|| {
+            let f = self.element_rect(NAV);
+            let cell = (f.width - 12.0) / 3.0;
+            let j = match self.page {
+                Page::Debts => 1.0,
+                Page::Settings => 2.0,
+                _ => 0.0,
+            };
+            Rect::new(f.x + f.width - 6.0 - cell * (j + 1.0) + 3.0, f.y + 5.0, cell - 6.0, f.height - 10.0)
+        });
+        match (self.lens, lens_rect) {
+            (Some(id), Some(r)) => {
+                if _animate {
+                    self.scene.set_frame_with(id, r, liquid_rust::Spring::SNAPPY);
+                } else {
+                    self.scene.place(id, r);
+                }
+            }
+            (Some(id), None) => {
+                self.scene.remove(id);
+                self.lens = None;
+            }
+            (None, Some(r)) => {
+                self.lens = Some(self.scene.add(Glass::new(r).shape(Shape::Capsule).material(self.settings.lens_material()).interactive()));
+            }
+            _ => {}
         }
         if first {
             while self.scene.update(1.0 / 120.0) {}
@@ -729,12 +777,6 @@ impl Ui {
         overlay.fill(tiny_skia::Color::TRANSPARENT);
         let dark = self.settings.dark;
         let th = Th::of(dark);
-        if let (Some(old), true) = (&self.snapshot, self.trans < 1.0) {
-            // صفحه‌ی قبلی محو می‌شود و کمی کنار می‌رود.
-            let e = crate::motion::page(self.trans);
-            let paint = tiny_skia::PixmapPaint { opacity: 1.0 - e, ..Default::default() };
-            overlay.draw_pixmap((e * 36.0 * self.trans_dir * self.scale) as i32, 0, old.as_ref(), &paint, tiny_skia::Transform::identity(), None);
-        }
         let daily = self.data.daily(self.st.jy, self.st.jm);
         let mark = self.today_index();
         let mut c = Canvas { px: &mut overlay, ty: &mut self.ty, scale: self.scale, dark };
@@ -850,6 +892,12 @@ impl Ui {
                 self.scene.pointer_down(Vec2::new(x, y));
                 self.overlay_dirty = true;
             }
+            Some(Action::GoTab(_)) if self.lens.is_some() => {
+                if let Some(r) = self.lens.and_then(|id| self.scene.current_frame(id)) {
+                    self.scene.pointer_down(Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+                }
+                self.overlay_dirty = true;
+            }
             _ => {}
         }
     }
@@ -906,9 +954,10 @@ impl Ui {
             return;
         }
         self.snapshot = Some(self.content.clone());
+        self.snap_new = true;
         (self.trans, self.trans_dir) = (0.0, dir);
         self.page = page;
-        (self.scroll, self.fling, self.anim) = (0.0, 0.0, 0.0);
+        (self.scroll, self.fling) = (0.0, 0.0);
         if page != Page::Book {
             self.blob.target = 0.0;
         }
@@ -949,17 +998,12 @@ impl Ui {
     /// حرکت‌ها؛ `true` یعنی هنوز فریم تازه می‌خواهیم.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut busy = false;
-        if self.anim < 1.0 {
-            self.anim = (self.anim + dt / 0.4).min(1.0);
-            self.content_dirty = true;
-            busy = true;
-        }
+        self.anim = 1.0;
         if self.trans < 1.0 {
             self.trans = (self.trans + dt / 0.32).min(1.0);
             if self.trans >= 1.0 {
                 self.snapshot = None;
             }
-            self.overlay_dirty = true;
             busy = true;
         }
         if self.fling.abs() > 25.0 && self.press.is_none() {
@@ -1081,7 +1125,7 @@ impl Ui {
                 let m = self.st.jm - 1 + d;
                 self.st.jy += m.div_euclid(12);
                 self.st.jm = m.rem_euclid(12) + 1;
-                (self.scroll, self.anim, self.content_dirty, self.scene_dirty) = (0.0, 0.0, true, true);
+                (self.scroll, self.content_dirty, self.scene_dirty) = (0.0, true, true);
             }
             Action::Tune => {
                 (self.panel, self.pscroll) = (true, 0);
@@ -1157,8 +1201,8 @@ impl Ui {
                 self.content_dirty = true;
             }
             Action::Importance(i) => (self.st.draft.imp, self.content_dirty) = (i as u8, true),
-            Action::Range(i) => (self.st.range, self.anim, self.content_dirty) = (i, 0.0, true),
-            Action::Filter(i) => (self.st.filter, self.anim, self.content_dirty) = (i, 0.0, true),
+            Action::Range(i) => (self.st.range, self.content_dirty) = (i, true),
+            Action::Filter(i) => (self.st.filter, self.content_dirty) = (i, true),
             Action::EditTx(id) => self.open_record(Some(id)),
             Action::PickDate(debt) => {
                 let day = if debt { self.st.debt.due } else { self.st.draft.day };

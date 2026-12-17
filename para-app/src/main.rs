@@ -258,13 +258,26 @@ fn main() {
     nav(&mut ui, 0);
     settle(&mut ui, 0.9);
     shot(&mut ui, "20-system-dark");
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Theme(0));
+    tap(&mut ui, Action::Close);
+    nav(&mut ui, 0);
+    settle(&mut ui, 0.5);
+    nav(&mut ui, 1);
+    settle(&mut ui, 0.07);
+    shot(&mut ui, "21-lens-mid");
+    settle(&mut ui, 0.8);
+    shot(&mut ui, "22-lens-debts");
+    nav(&mut ui, 2);
+    settle(&mut ui, 0.8);
+    shot(&mut ui, "23-lens-settings");
 
     // ماندگاری: دوباره باز کردن برنامه همان داده را می‌دهد.
     let again = Ui::new(Some(settings.clone()));
     assert_eq!(again.data.txs.len(), ui.data.txs.len());
     assert_eq!(again.data.debts.len(), ui.data.debts.len());
     let saved = std::fs::read_to_string(&settings).expect("saved settings");
-    assert!(saved.contains("bg=5") && saved.contains("dark=1") && saved.contains("palette=2"), "{saved}");
+    assert!(saved.contains("bg=5") && saved.contains("dark=0") && saved.contains("palette=2"), "{saved}");
     println!("ok");
 }
 

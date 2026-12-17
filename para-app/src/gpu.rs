@@ -4,6 +4,7 @@ use liquid_rust::{Frame, Renderer};
 
 const SHADER: &str = r#"
 @group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> u: vec4f;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
@@ -12,9 +13,13 @@ fn linear(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
 }
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let c = textureLoad(t, vec2i(pos.xy), 0);
+    let p = vec2i(pos.xy) - vec2i(i32(u.x), 0);
+    let d = vec2i(textureDimensions(t));
+    if (p.x < 0 || p.x >= d.x || p.y < 0 || p.y >= d.y) { discard; }
+    let c = textureLoad(t, p, 0);
     if (c.a <= 0.0) { discard; }
-    return vec4f(linear(c.rgb / c.a) * c.a, c.a);
+    let a = c.a * u.y;
+    return vec4f(linear(c.rgb / c.a) * a, a);
 }
 "#;
 
@@ -24,9 +29,17 @@ struct Textures {
     overlay: wgpu::Texture,
     content_view: wgpu::TextureView,
     bind: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+}
+
+/// عکس صفحه‌ی قبل؛ جابه‌جایی و محو شدنش کاملاً روی GPU و با یک عدد انجام می‌شود.
+struct Snap {
+    bind: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
 }
 
 pub struct Painter {
+    snap: Option<Snap>,
     renderer: Renderer,
     pipeline: wgpu::RenderPipeline,
     textures: Option<Textures>,
@@ -54,7 +67,7 @@ impl Painter {
             multiview_mask: None,
             cache: None,
         });
-        Self { renderer: Renderer::new(device, format), pipeline, textures: None, sent: Vec::new() }
+        Self { renderer: Renderer::new(device, format), pipeline, textures: None, sent: Vec::new(), snap: None }
     }
 
     fn textures(&self, device: &wgpu::Device, size: (u32, u32)) -> Textures {
@@ -72,12 +85,23 @@ impl Painter {
         };
         let content = make(wgpu::TextureFormat::Rgba8UnormSrgb);
         let overlay = make(wgpu::TextureFormat::Rgba8Unorm);
+        let (bind, uniform) = self.bind(device, &overlay.create_view(&Default::default()), [0.0, 1.0, 0.0, 0.0]);
+        Textures { size, content_view: content.create_view(&Default::default()), content, overlay, bind, uniform }
+    }
+
+    fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView, init: [f32; 4]) -> (wgpu::BindGroup, wgpu::Buffer) {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true });
+        uniform.slice(..).get_mapped_range_mut().expect("map").copy_from_slice(&init.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<u8>>());
+        uniform.unmap();
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&overlay.create_view(&Default::default())) }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
+            ],
         });
-        Textures { size, content_view: content.create_view(&Default::default()), content, overlay, bind }
+        (bind, uniform)
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, ui: &mut Ui) {
@@ -87,6 +111,25 @@ impl Painter {
             self.textures = Some(self.textures(device, size));
         }
         ui.prepare();
+        if let Some(pix) = ui.take_snapshot() {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: pix.width(), height: pix.height(), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(tex.as_image_copy(), pix.data(), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * pix.width()), rows_per_image: Some(pix.height()) }, wgpu::Extent3d { width: pix.width(), height: pix.height(), depth_or_array_layers: 1 });
+            let (bind, uniform) = self.bind(device, &tex.create_view(&Default::default()), [0.0, 1.0, 0.0, 0.0]);
+            self.snap = Some(Snap { bind, uniform });
+        }
+        let trans = ui.transition();
+        if trans.is_none() {
+            self.snap = None;
+        }
         if ui.overlay_dirty() {
             ui.draw_overlay();
         }
@@ -126,6 +169,12 @@ impl Painter {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
+            if let (Some(s), Some((dx, a))) = (&self.snap, trans) {
+                let bytes: Vec<u8> = [dx, a, 0.0, 0.0].iter().flat_map(|v| v.to_ne_bytes()).collect();
+                queue.write_buffer(&s.uniform, 0, &bytes);
+                pass.set_bind_group(0, &s.bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(0, &t.bind, &[]);
             pass.draw(0..3, 0..1);
         }
