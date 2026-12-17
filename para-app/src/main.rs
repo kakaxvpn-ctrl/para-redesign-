@@ -272,6 +272,17 @@ fn main() {
     settle(&mut ui, 0.8);
     shot(&mut ui, "23-lens-settings");
 
+    // مقدارهای خام شیشه
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Tab(4));
+    tap(&mut ui, Action::RawT(1));
+    tap(&mut ui, Action::RawOn);
+    tap(&mut ui, Action::RawSlider(1));
+    assert!(ui.settings_raw_on(1));
+    shot(&mut ui, "24-raw-panel");
+    tap(&mut ui, Action::Close);
+    settle(&mut ui, 0.5);
+
     // ماندگاری: دوباره باز کردن برنامه همان داده را می‌دهد.
     let again = Ui::new(Some(settings.clone()));
     assert_eq!(again.data.txs.len(), ui.data.txs.len());

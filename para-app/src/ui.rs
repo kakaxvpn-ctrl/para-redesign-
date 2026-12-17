@@ -11,7 +11,7 @@ use std::time::Instant;
 use tiny_skia::Pixmap;
 
 /// (کلید ذخیره، نام نمایشی، کمینه، بیشینه، پیش‌فرض)
-pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
+pub const PARAMS: [(&str, &str, f32, f32, f32); 35] = [
     ("refraction", "شکست نور", 0.0, 1.0, 1.0),
     ("depth", "پهنای لبه", 0.0, 60.0, 38.0),
     ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.6),
@@ -46,9 +46,49 @@ pub const PARAMS: [(&str, &str, f32, f32, f32); 34] = [
     ("increase_contrast", "کنتراست بیشتر", 0.0, 1.0, 0.0),
     ("reduce_transparency", "کاهش شفافیت", 0.0, 1.0, 0.0),
     ("reduce_motion", "کاهش حرکت", 0.0, 1.0, 0.0),
+    ("glass_on_glass", "شیشه روی شیشه", 0.0, 1.0, 1.0),
 ];
 /// از این شماره به بعد کلید روشن/خاموش‌اند.
 const FIRST_FLAG: usize = 30;
+
+
+/// همه‌ی مقدارهای Material کتابخانه، یکی‌یکی (نام، کمینه، بیشینه)
+pub const RAW: [(&str, f32, f32); 31] = [
+    ("شکست نور", 0.0, 1.0), ("پهنای لبه", 0.0, 60.0), ("تجزیه‌ی رنگ", 0.0, 1.0), ("ماتی", 0.0, 24.0), ("پخش نور", 0.0, 1.0),
+    ("برق لبه", 0.0, 1.0), ("روشنی داخل لبه", 0.0, 1.0), ("سایه‌ی زیر لبه", 0.0, 0.5), ("خط داخلی", 0.0, 1.0), ("خط بیرونی", 0.0, 1.0),
+    ("سایه: فاصله", 0.0, 30.0), ("سایه: نرمی", 0.0, 50.0), ("سایه: پررنگی", 0.0, 0.6),
+    ("روشن: بالا بردن", 0.0, 0.5), ("روشن: روشنایی هدف", 0.0, 1.0), ("روشن: شدت هدف", 0.0, 1.0), ("روشن: سفیدی", 0.0, 1.0), ("روشن: خاکستریِ تیره‌کردن", 0.0, 1.0), ("روشن: تیره کردن", 0.0, 1.0),
+    ("تیره: بالا بردن", 0.0, 0.5), ("تیره: روشنایی هدف", 0.0, 1.0), ("تیره: شدت هدف", 0.0, 1.0), ("تیره: سفیدی", 0.0, 1.0), ("تیره: خاکستریِ تیره‌کردن", 0.0, 1.0), ("تیره: تیره کردن", 0.0, 1.0),
+    ("تطبیق با پشت (۰ یا ۱)", 0.0, 1.0), ("رنگ: قرمز", 0.0, 1.0), ("رنگ: سبز", 0.0, 1.0), ("رنگ: آبی", 0.0, 1.0), ("رنگ: قدرت (۰ یعنی بی‌رنگ)", 0.0, 1.0), ("تیرگی پشت", 0.0, 1.0),
+];
+pub const RAW_TARGETS: [&str; 6] = ["نوار پایین", "دکمه‌ی ثبت", "تحلیل", "جستجو", "کارت", "عدسی تب"];
+
+fn to_raw(m: &Material) -> [f32; 31] {
+    let t = |t: &Tone| [t.lift, t.luminance, t.luminance_mix, t.lighten, t.darken_to, t.darken];
+    let c = m.tint.map_or([0.5, 0.5, 0.5, 0.0], |c| [c.r, c.g, c.b, c.a]);
+    let mut o = [0.0; 31];
+    let head = [m.refraction, m.depth, m.dispersion, m.frost, m.splay, m.specular, m.rim, m.rim_shade, m.hairline, m.edge, m.shadow.offset_y, m.shadow.blur, m.shadow.opacity];
+    o[..13].copy_from_slice(&head);
+    o[13..19].copy_from_slice(&t(&m.light_tone));
+    o[19..25].copy_from_slice(&t(&m.dark_tone));
+    o[25] = m.adaptive as u8 as f32;
+    o[26..30].copy_from_slice(&c);
+    o[30] = m.dim;
+    o
+}
+
+fn from_raw(r: &[f32; 31]) -> Material {
+    let t = |s: &[f32]| Tone { lift: s[0], luminance: s[1], luminance_mix: s[2], lighten: s[3], darken_to: s[4], darken: s[5] };
+    Material {
+        refraction: r[0], depth: r[1], dispersion: r[2], frost: r[3], splay: r[4], specular: r[5], rim: r[6], rim_shade: r[7], hairline: r[8], edge: r[9],
+        shadow: Shadow { offset_y: r[10], blur: r[11], opacity: r[12] },
+        light_tone: t(&r[13..19]),
+        dark_tone: t(&r[19..25]),
+        adaptive: r[25] > 0.5,
+        tint: (r[29] > 0.0).then(|| Lc { r: r[26], g: r[27], b: r[28], a: r[29] }),
+        dim: r[30],
+    }
+}
 
 pub const ELEMENTS: [&str; 5] = ["نوار پایین", "دکمه‌ی ثبت", "دکمه‌ی تحلیل", "دکمه‌ی جستجو", "کارت خرج روزانه"];
 const SHORT: [&str; 5] = ["نوار", "ثبت", "تحلیل", "جستجو", "کارت"];
@@ -63,6 +103,9 @@ const LAYOUT: [(&str, f32, f32); 4] = [("افقی (+ راست)", -180.0, 180.0),
 
 pub struct Settings {
     pub p: [f32; PARAMS.len()],
+    /// مقدارهای خام جدا برای هر شیشه (نوار، ثبت، تحلیل، جستجو، کارت، عدسی)
+    pub raw_on: [bool; 6],
+    pub raw: [[f32; 31]; 6],
     pub glass: [bool; ELEMENTS.len()],
     pub off: [[f32; 4]; ELEMENTS.len()],
     pub bg: usize,
@@ -76,7 +119,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { p: std::array::from_fn(|i| PARAMS[i].4), glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 5, intensity: 1.0, dark: false, palette: 2, blur: 3.0 }
+        Self { p: std::array::from_fn(|i| PARAMS[i].4), raw_on: [false; 6], raw: [[0.0; 31]; 6], glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 5, intensity: 1.0, dark: false, palette: 2, blur: 3.0 }
     }
 }
 
@@ -93,7 +136,19 @@ impl Settings {
             if k == "ver" {
                 ver = v;
             }
-            if let Some(i) = PARAMS.iter().position(|p| p.0 == k) {
+            if let Some(rest) = k.strip_prefix("rawon") {
+                if let Ok(t) = rest.parse::<usize>() {
+                    if t < 6 {
+                        s.raw_on[t] = v != 0.0;
+                    }
+                }
+            } else if let Some(rest) = k.strip_prefix("raw") {
+                if let Some((t, i)) = rest.split_once('_').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))) {
+                    if t < 6 && i < 31 {
+                        s.raw[t][i] = v.clamp(RAW[i].1, RAW[i].2);
+                    }
+                }
+            } else if let Some(i) = PARAMS.iter().position(|p| p.0 == k) {
                 s.p[i] = v.clamp(PARAMS[i].2, PARAMS[i].3);
             } else if let Some(i) = k.strip_prefix("glass").and_then(|n| n.parse::<usize>().ok()) {
                 if i < s.glass.len() {
@@ -127,6 +182,12 @@ impl Settings {
         for (i, p) in PARAMS.iter().enumerate() {
             out += &format!("{}={}\n", p.0, self.p[i]);
         }
+        for t in 0..6 {
+            out += &format!("rawon{t}={}\n", self.raw_on[t] as u8);
+            for (i, v) in self.raw[t].iter().enumerate() {
+                out += &format!("raw{t}_{i}={v}\n");
+            }
+        }
         for (i, g) in self.glass.iter().enumerate() {
             out += &format!("glass{i}={}\n", *g as u8);
         }
@@ -134,6 +195,16 @@ impl Settings {
             out += &format!("off{i}={v}\n");
         }
         let _ = std::fs::write(path, out);
+    }
+    /// ماده‌ی هر شیشه؛ اگر مقدارهای جدا روشن باشد، همان‌ها بی‌واسطه به کتابخانه می‌رسد.
+    fn material_for(&self, t: usize) -> Material {
+        if self.raw_on[t] {
+            return from_raw(&self.raw[t]);
+        }
+        self.base_material(t)
+    }
+    fn base_material(&self, t: usize) -> Material {
+        if t == 5 { self.lens_material() } else { self.material(t == CTA) }
     }
     fn set(&mut self, key: &str, v: f32) {
         if let Some(i) = PARAMS.iter().position(|p| p.0 == key) {
@@ -199,6 +270,9 @@ pub enum Action {
     Move,
     Tab(usize),
     Slider(usize),
+    RawSlider(usize),
+    RawT(usize),
+    RawOn,
     Layout(usize),
     Pick(usize),
     ResetLayout,
@@ -253,7 +327,7 @@ pub enum Action {
 
 impl Action {
     fn is_slider(self) -> bool {
-        matches!(self, Action::Slider(_) | Action::Layout(_) | Action::Intensity | Action::Blur)
+        matches!(self, Action::Slider(_) | Action::RawSlider(_) | Action::Layout(_) | Action::Intensity | Action::Blur)
     }
 }
 
@@ -278,6 +352,7 @@ pub struct Ui {
     pub page: Page,
     stack: Vec<Page>,
     container: Option<ContainerId>,
+    raw_t: usize,
     ids: [Option<GlassId>; ELEMENTS.len()],
     /// عدسی شیشه‌ای لغزنده‌ی زیر تب انتخاب‌شده
     lens: Option<GlassId>,
@@ -360,6 +435,7 @@ impl Ui {
             stack: Vec::new(),
             container: None,
             ids: [None; 5],
+            raw_t: 0,
             lens: None,
             backup_dir: path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())),
             path,
@@ -459,6 +535,9 @@ impl Ui {
     }
     pub fn lens_debug(&self) -> Option<(liquid_rust::Rect, bool)> {
         self.lens.map(|id| (self.scene.current_frame(id).unwrap_or_default(), self.scene.glass(id).is_some()))
+    }
+    pub fn settings_raw_on(&self, t: usize) -> bool {
+        self.settings.raw_on[t]
     }
     pub fn overlay_dirty(&self) -> bool {
         self.overlay_dirty
@@ -575,6 +654,7 @@ impl Ui {
         scene.appearance.increase_contrast = s.get("increase_contrast") > 0.5;
         scene.appearance.reduce_transparency = s.get("reduce_transparency") > 0.5;
         scene.appearance.reduce_motion = s.get("reduce_motion") > 0.5;
+        scene.glass_on_glass = s.get("glass_on_glass") > 0.5;
         if merge > 0.0 {
             match self.container {
                 Some(c) => scene.set_container_spacing(c, merge),
@@ -585,7 +665,7 @@ impl Ui {
         let _anchor = (0..5).find(|&i| self.ids[i].is_some() && want[i].is_some()).and_then(|i| self.ids[i]);
         let first = self.ids.iter().all(Option::is_none);
         for i in 0..ELEMENTS.len() {
-            let material = self.settings.material(i == CTA);
+            let material = self.settings.material_for(i);
             let shape = want[i].map(|r| self.shape_of(i, r));
             match (self.ids[i], want[i], shape) {
                 (Some(id), Some(r), Some(shape)) => {
@@ -623,6 +703,7 @@ impl Ui {
         });
         match (self.lens, lens_rect) {
             (Some(id), Some(r)) => {
+                self.scene.set_material(id, self.settings.material_for(5));
                 if _animate {
                     self.scene.set_frame_with(id, r, liquid_rust::Spring::SNAPPY);
                 } else {
@@ -634,7 +715,7 @@ impl Ui {
                 self.lens = None;
             }
             (None, Some(r)) => {
-                self.lens = Some(self.scene.add(Glass::new(r).shape(Shape::Capsule).material(self.settings.lens_material()).interactive()));
+                self.lens = Some(self.scene.add(Glass::new(r).shape(Shape::Capsule).material(self.settings.material_for(5)).interactive()));
             }
             _ => {}
         }
@@ -848,6 +929,16 @@ impl Ui {
                     (self.scene_dirty, self.overlay_dirty) = (true, true);
                 }
             }
+            Action::RawSlider(i) => {
+                let (_, min, max) = RAW[i];
+                let v = min + (max - min) * t;
+                let v = if i == 25 { v.round() } else { v };
+                let cell = &mut self.settings.raw[self.raw_t][i];
+                if v != *cell {
+                    *cell = v;
+                    (self.scene_dirty, self.overlay_dirty) = (true, true);
+                }
+            }
             Action::Layout(k) => {
                 let (_, min, max) = LAYOUT[k];
                 let v = (min + (max - min) * t).round();
@@ -910,7 +1001,7 @@ impl Ui {
             self.slide(a, x);
         } else if press.in_panel {
             // پیمایش فهرست پارامترها از روی نام‌هاست.
-            if self.tab == 0 && total.abs() > ROW * 0.5 {
+            if (self.tab == 0 || self.tab == 4) && total.abs() > ROW * 0.5 {
                 press.start = (x, y);
                 press.scrolled = true;
                 self.pscroll = if total < 0.0 { self.pscroll + 1 } else { self.pscroll.saturating_sub(1) };
@@ -1168,6 +1259,7 @@ impl Ui {
             }
             Action::Reset => {
                 self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
+                self.settings.raw_on = [false; 6];
                 self.settings.palette = 2;
                 pages::set_palette(2);
                 (self.content_dirty, self.scene_dirty) = (true, true);
@@ -1352,7 +1444,17 @@ impl Ui {
                     self.arm(action, "برای پاک کردن دوباره بزنید");
                 }
             }
-            Action::Slider(_) | Action::Layout(_) | Action::Intensity | Action::Blur | Action::Panel => {}
+            Action::Slider(_) | Action::RawSlider(_) | Action::Layout(_) | Action::Intensity | Action::Blur | Action::Panel => {}
+            Action::RawT(t) => (self.raw_t, self.pscroll, self.overlay_dirty) = (t, 0, true),
+            Action::RawOn => {
+                let t = self.raw_t;
+                if !self.settings.raw_on[t] {
+                    self.settings.raw[t] = to_raw(&self.settings.base_material(t));
+                }
+                self.settings.raw_on[t] = !self.settings.raw_on[t];
+                (self.scene_dirty, self.overlay_dirty) = (true, true);
+                self.save_settings();
+            }
         }
     }
 
@@ -1457,8 +1559,8 @@ impl Ui {
             hits.push((Rect::new(x - 20.0, hy - 20.0, 40.0, 40.0), action));
         }
         c.rect(104.0, hy - 19.0, 262.0, 38.0, 19.0, rgba(th.soft, 0.1));
-        for (i, name) in ["شیشه", "دکمه‌ها", "چیدمان", "پس‌زمینه"].iter().enumerate() {
-            let w = 256.0 / 4.0;
+        for (i, name) in ["شیشه", "دکمه‌ها", "چیدمان", "پس‌زمینه", "خام"].iter().enumerate() {
+            let w = 256.0 / 5.0;
             let x = 363.0 - w * (i as f32 + 1.0);
             if i == self.tab {
                 c.rect(x, hy - 16.0, w, 32.0, 16.0, rgb(th.solid));
@@ -1496,6 +1598,33 @@ impl Ui {
                     let track = visible as f32 * ROW - 8.0;
                     let h = track * visible as f32 / total as f32;
                     c.rect(13.0, top + (track - h) * self.pscroll as f32 / (total - visible) as f32, 3.0, h, 1.5, rgba(th.ink, 0.25));
+                }
+            }
+            4 => {
+                for t in 0..6 {
+                    let rect = Rect::new(256.0 - (t % 3) as f32 * 116.0, top + (t / 3) as f32 * 38.0, 110.0, 32.0);
+                    button(&mut c, &mut hits, rect, RAW_TARGETS[t], t == self.raw_t, th, Action::RawT(t));
+                }
+                let on = self.settings.raw_on[self.raw_t];
+                let y0 = top + 82.0;
+                button(&mut c, &mut hits, Rect::new(30.0, y0, 330.0, 34.0), if on { "مقدارهای جدا روشن است؛ برای خاموش کردن بزنید" } else { "روشن کردن مقدارهای جدا برای این شیشه" }, on, th, Action::RawOn);
+                if on {
+                    let area = r.y + r.height - (y0 + 44.0);
+                    let visible = (area / ROW) as usize;
+                    let total = RAW.len();
+                    self.pscroll = self.pscroll.min(total.saturating_sub(visible));
+                    for (row, i) in (self.pscroll..total).take(visible).enumerate() {
+                        let y = y0 + 44.0 + row as f32 * ROW;
+                        let (name, min, max) = RAW[i];
+                        let v = self.settings.raw[self.raw_t][i];
+                        c.text(name, 362.0, y + 13.0, 13.0, 700, rgb(th.ink), Right);
+                        let shown = fa(if max > 2.0 { format!("{v:.0}") } else { format!("{v:.2}") }).replace('.', "٫");
+                        c.text(&shown, 28.0, y + 13.0, 13.0, 800, rgb(th.deep), Left);
+                        slider(&mut c, y + 36.0, (v - min) / (max - min), th);
+                        hits.push((Rect::new(20.0, y + 22.0, 350.0, 30.0), Action::RawSlider(i)));
+                    }
+                } else {
+                    c.text("با روشن کردن، همه‌ی ۳۱ مقدار این شیشه جدا و مستقیم قابل تغییر است.", 195.0, y0 + 80.0, 12.0, 600, rgb(th.muted), Center);
                 }
             }
             1 => {
