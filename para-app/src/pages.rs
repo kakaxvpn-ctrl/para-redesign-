@@ -156,6 +156,7 @@ pub struct St {
     pub date_y: i32,
     pub date_m: i32,
     pub armed: Option<Action>,
+    pub fps_on: bool,
 }
 
 pub struct Doc<'a> {
@@ -801,6 +802,7 @@ impl Doc<'_> {
                 ("دسته‌بندی‌ها", ic!("tag_fill"), String::new(), th.deep, Action::Go(Page::Cats)),
                 ("ترتیب نمایش", ic!("sort_down"), sort.into(), th.blue, Action::Sort),
                 ("یادآور سررسید", ic!("bell_fill"), remind.into(), th.turq, Action::Remind),
+                ("نمایش FPS", ic!("bolt_fill"), if self.s.fps_on { "روشن" } else { "خاموش" }.into(), th.blue, Action::Fps),
             ]),
             ("داده‌ها", vec![
                 ("پشتیبان‌گیری", ic!("tray_arrow_up_fill"), "CSV".into(), th.blue, Action::Backup),

@@ -272,6 +272,12 @@ fn main() {
     settle(&mut ui, 0.8);
     shot(&mut ui, "23-lens-settings");
 
+    nav(&mut ui, 2);
+    tap(&mut ui, Action::Fps);
+    settle(&mut ui, 0.3);
+    shot(&mut ui, "25-fps");
+    tap(&mut ui, Action::Fps);
+
     // مقدارهای خام شیشه
     tap(&mut ui, Action::Tune);
     tap(&mut ui, Action::Tab(4));

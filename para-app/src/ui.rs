@@ -318,6 +318,7 @@ pub enum Action {
     Digits,
     Sort,
     Remind,
+    Fps,
     Backup,
     Restore,
     Demo,
@@ -376,6 +377,10 @@ pub struct Ui {
     press: Option<Press>,
     toast: Option<String>,
     toast_t: f32,
+    fps: f32,
+    fps_n: u32,
+    fps_t0: Instant,
+    fps_last: Instant,
     scroll: f32,
     scroll_max: f32,
     fling: f32,
@@ -424,6 +429,7 @@ impl Ui {
             date_y: jy,
             date_m: jm,
             armed: None,
+            fps_on: false,
         };
         Self {
             ty: Type::new(),
@@ -457,6 +463,10 @@ impl Ui {
             press: None,
             toast: None,
             toast_t: 0.0,
+            fps: 0.0,
+            fps_n: 0,
+            fps_t0: Instant::now(),
+            fps_last: Instant::now(),
             scroll: 0.0,
             scroll_max: 0.0,
             fling: 0.0,
@@ -538,6 +548,24 @@ impl Ui {
     }
     pub fn settings_raw_on(&self, t: usize) -> bool {
         self.settings.raw_on[t]
+    }
+    /// بعد از هر فریم صدا زده می‌شود؛ فقط فریم‌های پیاپی شمرده می‌شوند، نه بیکاری.
+    pub fn frame_done(&mut self) {
+        if !self.st.fps_on {
+            return;
+        }
+        let now = Instant::now();
+        if (now - self.fps_last).as_secs_f32() > 0.25 {
+            (self.fps_n, self.fps_t0) = (0, now);
+        }
+        self.fps_last = now;
+        self.fps_n += 1;
+        let el = (now - self.fps_t0).as_secs_f32();
+        if el >= 0.5 {
+            self.fps = self.fps_n as f32 / el;
+            (self.fps_n, self.fps_t0) = (0, now);
+            self.overlay_dirty = true;
+        }
     }
     pub fn overlay_dirty(&self) -> bool {
         self.overlay_dirty
@@ -886,6 +914,11 @@ impl Ui {
                     c.text(&money(v), right, y0 + 110.0, 15.0, 800, white(1.0), Right);
                 }
             }
+        }
+        if self.st.fps_on {
+            let (x, y) = ((W - 78.0) / 2.0, (self.top - 28.0).max(2.0));
+            c.rect(x, y, 78.0, 24.0, 12.0, rgba(0x000000, 0.62));
+            c.text(&format!("FPS {}", fa(format!("{:.0}", self.fps))), x + 39.0, y + 12.0, 12.0, 800, rgb(0xffffff), Center);
         }
         if let Some(message) = self.toast.clone().filter(|_| !self.panel) {
             let w = (message.chars().count() as f32 * 7.4 + 40.0).clamp(150.0, 330.0);
@@ -1445,6 +1478,11 @@ impl Ui {
                 }
             }
             Action::Slider(_) | Action::RawSlider(_) | Action::Layout(_) | Action::Intensity | Action::Blur | Action::Panel => {}
+            Action::Fps => {
+                self.st.fps_on = !self.st.fps_on;
+                (self.fps, self.fps_n) = (0.0, 0);
+                (self.content_dirty, self.overlay_dirty) = (true, true);
+            }
             Action::RawT(t) => (self.raw_t, self.pscroll, self.overlay_dirty) = (t, 0, true),
             Action::RawOn => {
                 let t = self.raw_t;

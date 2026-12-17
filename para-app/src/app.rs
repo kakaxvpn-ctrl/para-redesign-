@@ -76,6 +76,7 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         live.painter.draw(&live.device, &live.queue, &view, &mut self.ui);
         live.queue.present(frame);
+        self.ui.frame_done();
         // فقط تا وقتی فنر شیشه حرکت می‌کند فریم تازه می‌خواهیم؛ بیکار یعنی صفر فریم.
         if self.moving || self.ui.dirty() {
             live.window.request_redraw();
