@@ -916,7 +916,7 @@ impl Ui {
             }
         }
         if self.st.fps_on {
-            let (x, y) = ((W - 78.0) / 2.0, (self.top - 28.0).max(2.0));
+            let (x, y) = (8.0, self.height - 30.0);
             c.rect(x, y, 78.0, 24.0, 12.0, rgba(0x000000, 0.62));
             c.text(&format!("FPS {}", fa(format!("{:.0}", self.fps))), x + 39.0, y + 12.0, 12.0, 800, rgb(0xffffff), Center);
         }
