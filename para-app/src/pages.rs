@@ -49,6 +49,13 @@ pub fn palette() -> usize {
 
 impl Th {
     pub fn of(dark: bool) -> Self {
+        if palette() == 3 {
+            return if dark {
+                Self { ink: 0xf1ead9, muted: 0xa49b85, deep: 0x6fcf9f, turq: 0x4fb88a, blue: 0xe0795a, gain: 0x6fcf9f, due: 0xff8a7a, soft: 0xc9bfa6, surface: 0x1d1b14, solid: 0x2f8f6a }
+            } else {
+                Self { ink: 0x1c1a14, muted: 0x6b6455, deep: 0x0b5d45, turq: 0x0e7a5c, blue: 0xa8401f, gain: 0x0b6b4d, due: 0xb3261e, soft: 0x8a7f66, surface: 0xfffdf6, solid: 0x0b5d45 }
+            };
+        }
         if palette() == 2 {
             return if dark {
                 Self { ink: 0xffffff, muted: 0x9b9ba1, deep: 0x0a84ff, turq: 0x64d2ff, blue: 0x0a84ff, gain: 0x32d74b, due: 0xff6961, soft: 0x767680, surface: 0x1c1c1e, solid: 0x0a84ff }
@@ -86,6 +93,11 @@ pub enum Page {
     PickCat,
     Date,
     Text,
+    Budgets,
+    Goals,
+    Recs,
+    Loan,
+    Amount,
     Info(u8),
 }
 
@@ -95,7 +107,7 @@ impl Page {
     }
     /// صفحه‌هایی که فهرست پیمایشی دارند
     pub fn scrolls(self) -> bool {
-        matches!(self, Page::Book | Page::Debts | Page::Settings | Page::Insights | Page::Search | Page::Cats | Page::PickCat | Page::Info(_))
+        matches!(self, Page::Book | Page::Debts | Page::Settings | Page::Insights | Page::Search | Page::Cats | Page::PickCat | Page::Budgets | Page::Goals | Page::Recs | Page::Loan | Page::Info(_))
     }
 }
 
@@ -105,6 +117,7 @@ pub enum Target {
     DebtName,
     CatName,
     Search,
+    GoalName,
 }
 
 #[derive(Clone, Default)]
@@ -157,6 +170,20 @@ pub struct St {
     pub date_m: i32,
     pub armed: Option<Action>,
     pub fps_on: bool,
+    pub amt: AmtCtx,
+    /// مبلغ وام، سود سالانه (درصد)، مدت (ماه)
+    pub loan: [u64; 3],
+    /// صفحه‌ی ثبت برای ساختن تراکنش تکرارشونده است
+    pub rec_mode: bool,
+}
+
+/// زمینه‌ی صفحه‌ی ورود عدد: ۰ سقف بودجه، ۱ واریز به هدف، ۲ مبلغ هدف تازه، ۳ تا ۵ مقدارهای وام
+#[derive(Clone, Default)]
+pub struct AmtCtx {
+    pub kind: u8,
+    pub id: u32,
+    pub title: String,
+    pub sub: String,
 }
 
 pub struct Doc<'a> {
@@ -194,7 +221,7 @@ impl Doc<'_> {
         }
     }
     fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        let r = if palette() == 2 { r.min(h / 2.0).min(18.0) } else { r };
+        let r = if palette() == 3 { r.min(6.0) } else if palette() == 2 { r.min(h / 2.0).min(18.0) } else { r };
         if self.on(y - 20.0, h + 40.0) {
             self.c.card(x, y + self.oy, w, h, r, if self.th.surface == 0xffffff { 0.84 } else { 0.9 });
         }
@@ -211,7 +238,22 @@ impl Doc<'_> {
             self.hits.push((Rect::new(x, top, w, bot - top), a));
         }
     }
+    /// خط باریک افقی (خط‌کشی دفتر)
+    fn rule(&mut self, x: f32, y: f32, w: f32, thick: f32, alpha: f32) {
+        let ink = self.th.ink;
+        self.rect(x, y, w, thick, 0.0, rgba(ink, alpha));
+    }
     fn badge(&mut self, cx: f32, cy: f32, size: f32, svg: &'static str, hue: u32) {
+        if palette() == 3 {
+            // مهرِ دفتر: قاب نازک و آیکون هم‌رنگ
+            let hue = if hue == 0xffffff { self.th.ink } else { hue };
+            self.rect(cx - size / 2.0, cy - size / 2.0, size, size, 6.0, rgba(hue, 0.10));
+            if self.on(cy - size, size * 2.0) {
+                self.c.border(cx - size / 2.0, cy - size / 2.0 + self.oy, size, size, 6.0, rgba(hue, 0.7));
+            }
+            self.icon(svg, cx, cy, size * 0.52, rgb(hue));
+            return;
+        }
         if palette() == 2 {
             self.rect(cx - size / 2.0, cy - size / 2.0, size, size, size * 0.26, rgb(hue));
             self.icon(svg, cx, cy, size * 0.56, rgb(0xffffff));
@@ -227,6 +269,12 @@ impl Doc<'_> {
     /// دکمه‌ی گرد کوچک
     pub fn round(&mut self, cx: f32, svg: &'static str, a: Action) {
         let cy = self.cy;
+        if palette() == 3 {
+            self.c.card(cx - 19.0, cy - 19.0, 38.0, 38.0, 8.0, 1.0);
+            self.c.icon(svg, cx, cy, 18.0, rgb(self.th.ink));
+            self.hits.push((Rect::new(cx - 24.0, cy - 24.0, 48.0, 48.0), a));
+            return;
+        }
         if palette() == 2 {
             self.c.rect(cx - 18.0, cy - 18.0, 36.0, 36.0, 18.0, rgba(0x767680, 0.14));
             self.c.icon(svg, cx, cy, 18.0, rgb(self.th.blue));
@@ -238,12 +286,34 @@ impl Doc<'_> {
         self.hits.push((Rect::new(cx - 24.0, cy - 24.0, 48.0, 48.0), a));
     }
     fn small(&mut self, cx: f32, cy: f32, svg: &'static str, a: Action) {
+        if palette() == 3 {
+            if self.on(cy - 20.0, 40.0) {
+                self.c.card(cx - 17.0, cy - 17.0 + self.oy, 34.0, 34.0, 8.0, 1.0);
+            }
+            self.icon(svg, cx, cy, 16.0, rgb(self.th.ink));
+            self.hit(cx - 22.0, cy - 22.0, 44.0, 44.0, a);
+            return;
+        }
         self.rect(cx - 18.0, cy - 18.0, 36.0, 36.0, 18.0, rgba(self.th.soft, 0.1));
         self.icon(svg, cx, cy, 17.0, rgb(self.th.ink));
         self.hit(cx - 22.0, cy - 22.0, 44.0, 44.0, a);
     }
     fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, labels: &[&str], on: usize, action: fn(usize) -> Action) {
         let th = self.th;
+        if palette() == 3 {
+            // زبانه‌های دفتر: خط‌کش پایین و زیرخطِ ضخیم برای انتخاب‌شده
+            self.rule(x, y + h - 1.0, w, 1.0, 0.25);
+            let cell = w / labels.len() as f32;
+            for (i, l) in labels.iter().enumerate() {
+                let cx = x + w - cell * (i as f32 + 1.0);
+                self.text(l, cx + cell / 2.0, y + h / 2.0 - 2.0, 14.0, if i == on { 800 } else { 600 }, if i == on { th.ink } else { th.muted }, Center);
+                if i == on {
+                    self.rect(cx + cell * 0.18, y + h - 3.0, cell * 0.64, 3.0, 1.5, rgb(th.solid));
+                }
+                self.hit(cx, y, cell, h, action(i));
+            }
+            return;
+        }
         if palette() == 2 {
             self.rect(x, y, w, h, 9.0, rgba(0x767680, 0.14));
             let cell = (w - 4.0) / labels.len() as f32;
@@ -271,6 +341,19 @@ impl Doc<'_> {
     }
     pub fn header(&mut self, title: &str, back: bool) {
         let th = self.th;
+        if palette() == 3 {
+            // سرصفحه‌ی دفتر: عنوان درشت و خط دوتایی زیرش
+            if back {
+                self.text(title, 195.0, self.cy - 2.0, 19.0, 800, th.ink, Center);
+                self.round(344.0, ic!("chevron_right"), Action::Back);
+            } else {
+                self.text(title, 366.0, self.cy - 2.0, 32.0, 800, th.ink, Right);
+            }
+            self.rule(24.0, self.cy + 26.0, 342.0, 2.0, 0.85);
+            self.rule(24.0, self.cy + 31.0, 342.0, 0.75, 0.5);
+            self.round(46.0, ic!("paintbrush_fill"), Action::Tune);
+            return;
+        }
         if back {
             self.text(title, 195.0, self.cy, 17.0, 800, th.ink, Center);
             self.round(344.0, ic!("chevron_right"), Action::Back);
@@ -316,6 +399,32 @@ impl Doc<'_> {
 
     pub fn tx_row(&mut self, y: f32, t: &Tx) {
         let th = self.th;
+        if palette() == 3 {
+            let ci = self.d.cat(t.cat).map_or(8, |c| c.icon).min(15);
+            let hue = if t.income { th.gain } else { th.blue };
+            self.badge(344.0, y + 30.0, 38.0, ICONS[ci], hue);
+            let name = self.d.cat_name(t.cat).to_string();
+            let wn = self.text(&name, 318.0, y + 22.0, 16.0, 700, th.ink, Right);
+            let sub = match (t.note.is_empty(), t.income) {
+                (true, true) => "درآمد".to_string(),
+                (true, false) => IMP[t.imp as usize % 3].to_string(),
+                (false, true) => t.note.clone(),
+                (false, false) => format!("{} · {}", t.note, IMP[t.imp as usize % 3]),
+            };
+            self.text(&sub, 318.0, y + 44.0, 11.0, 500, th.muted, Right);
+            let amount = format!("{} {}", if t.income { "+" } else { "−" }, money(t.amount));
+            let wa = self.text(&amount, 26.0, y + 24.0, 16.0, 800, if t.income { th.gain } else { th.ink }, Left);
+            // نقطه‌چین راهنما بین نام و مبلغ
+            let (from, to) = (26.0 + wa + 10.0, 318.0 - wn - 10.0);
+            let mut x = from;
+            while x < to {
+                self.rect(x, y + 28.0, 1.5, 1.5, 0.75, rgba(th.ink, 0.3));
+                x += 6.0;
+            }
+            self.rule(16.0, y + 62.0, 358.0, 0.75, 0.13);
+            self.hit(16.0, y, 358.0, 64.0, Action::EditTx(t.id));
+            return;
+        }
         self.card(16.0, y, 358.0, 64.0, 22.0);
         let icon = ICONS[self.d.cat(t.cat).map_or(8, |c| c.icon).min(15)];
         let hue = if palette() == 2 { if t.income { 0x34c759 } else { TINTS[self.d.cat(t.cat).map_or(8, |c| c.icon).min(15)] } } else if t.income { th.gain } else { th.blue };
@@ -339,15 +448,31 @@ impl Doc<'_> {
         self.text(&format!("{} {}", MONTHS[s.jm as usize - 1], fa(s.jy)), 195.0, 24.0, 18.0, 800, th.ink, Center);
         self.small(318.0, 24.0, ic!("chevron_right"), Action::MonthStep(-1));
         self.small(72.0, 24.0, ic!("chevron_left"), Action::MonthStep(1));
-        self.text("تراز ماه", 366.0, 70.0, 13.0, 600, th.muted, Right);
-        let bal = inc as i64 - exp as i64;
-        let shown = ((bal.unsigned_abs() as f64) * 1.0) as u64;
-        let n = self.text(&format!("{}{}", if bal < 0 { "−" } else { "" }, money(shown)), 366.0, 106.0, 44.0, 800, if bal < 0 { th.due } else { th.ink }, Right);
-        self.text("تومان", 356.0 - n, 112.0, 14.0, 500, th.muted, Right);
-        for (right, svg, label, amount, col) in [(366.0, ic!("arrow_down_left"), "درآمد", inc, th.gain), (188.0, ic!("arrow_up_right"), "هزینه", exp, th.blue)] {
-            self.badge(right - 17.0, 162.0, 34.0, svg, col);
-            self.text(label, right - 42.0, 152.0, 11.0, 500, th.muted, Right);
-            self.text(&money(((amount as f64) * 1.0) as u64), right - 42.0, 172.0, 15.0, 800, th.ink, Right);
+        if palette() == 3 {
+            // دفتر کل: مانده‌ی ماه با خط دوتایی، و دو ستون «ورودی» و «خروجی»
+            let bal = inc as i64 - exp as i64;
+            self.text("مانده‌ی ماه", 366.0, 62.0, 13.0, 700, th.muted, Right);
+            let n = self.text(&format!("{}{}", if bal < 0 { "−" } else { "" }, money(bal.unsigned_abs())), 366.0, 100.0, 46.0, 800, if bal < 0 { th.due } else { th.ink }, Right);
+            self.text("تومان", 356.0 - n, 108.0, 14.0, 600, th.muted, Right);
+            self.rule(24.0, 122.0, 342.0, 2.0, 0.85);
+            self.rule(24.0, 127.0, 342.0, 0.75, 0.5);
+            self.rect(195.0, 138.0, 0.75, 48.0, 0.0, rgba(th.ink, 0.25));
+            for (right, svg, label, amount, col) in [(366.0, ic!("arrow_down_left"), "ورودی", inc, th.gain), (183.0, ic!("arrow_up_right"), "خروجی", exp, th.blue)] {
+                self.badge(right - 18.0, 162.0, 32.0, svg, col);
+                self.text(label, right - 44.0, 152.0, 12.0, 600, th.muted, Right);
+                self.text(&money(amount), right - 44.0, 174.0, 17.0, 800, th.ink, Right);
+            }
+        } else {
+            self.text("تراز ماه", 366.0, 70.0, 13.0, 600, th.muted, Right);
+            let bal = inc as i64 - exp as i64;
+            let shown = ((bal.unsigned_abs() as f64) * 1.0) as u64;
+            let n = self.text(&format!("{}{}", if bal < 0 { "−" } else { "" }, money(shown)), 366.0, 106.0, 44.0, 800, if bal < 0 { th.due } else { th.ink }, Right);
+            self.text("تومان", 356.0 - n, 112.0, 14.0, 500, th.muted, Right);
+            for (right, svg, label, amount, col) in [(366.0, ic!("arrow_down_left"), "درآمد", inc, th.gain), (188.0, ic!("arrow_up_right"), "هزینه", exp, th.blue)] {
+                self.badge(right - 17.0, 162.0, 34.0, svg, col);
+                self.text(label, right - 42.0, 152.0, 11.0, 500, th.muted, Right);
+                self.text(&money(((amount as f64) * 1.0) as u64), right - 42.0, 172.0, 15.0, 800, th.ink, Right);
+            }
         }
         // کارت خرج روزانه؛ شیشه یا بلور از طرف Ui کشیده می‌شود.
         self.hit(16.0, 198.0, 358.0, 128.0, Action::Go(Page::Insights));
@@ -400,7 +525,7 @@ impl Doc<'_> {
         let (th, s) = (self.th, self.s);
         let dr = &s.draft;
         let o = self.cy - 56.0;
-        self.header(if dr.id.is_some() { "ویرایش تراکنش" } else { "ثبت تراکنش" }, true);
+        self.header(if s.rec_mode { "تراکنش تکرارشونده" } else if dr.id.is_some() { "ویرایش تراکنش" } else { "ثبت تراکنش" }, true);
         if dr.id.is_some() {
             self.round(98.0, ic!("trash_fill"), Action::Delete);
         }
@@ -534,7 +659,184 @@ impl Doc<'_> {
             self.text(&format!("{}٪", fa(p)), x + 57.0, 585.0, 21.0, 800, [th.deep, th.blue, th.muted][i], Center);
             self.text(name, x + 57.0, 611.0, 11.0, 600, th.muted, Center);
         }
-        self.end = 640.0 + 40.0;
+        // مقایسه با ماه قبل
+        let (py, pm) = if s.jm == 1 { (s.jy - 1, 12) } else { (s.jy, s.jm - 1) };
+        let (a, b) = month_span(s.jy, s.jm);
+        let (pa, pb) = month_span(py, pm);
+        let (_, now) = self.d.totals(a, b);
+        let (_, before) = self.d.totals(pa, pb);
+        let days = (b - a).max(1) as u64;
+        let seen = (s.today - a + 1).clamp(1, days as i32) as u64;
+        self.text("مقایسه با ماه قبل", 366.0, 658.0, 13.0, 800, th.muted, Right);
+        self.card(16.0, 672.0, 358.0, 112.0, 20.0);
+        let (delta, up) = if before == 0 { (0, false) } else { (((now as f64 - before as f64).abs() / before as f64 * 100.0).round() as u32, now > before) };
+        let verdict = if before == 0 { "ماه قبل داده‌ای نیست".to_string() } else if now == before { "برابر ماه قبل".to_string() } else if delta > 500 { "چند برابر ماه قبل".to_string() } else { format!("{}٪ {} ماه قبل", fa(delta), if up { "بیشتر از" } else { "کمتر از" }) };
+        self.text(&verdict, 348.0, 700.0, 16.0, 800, if before > 0 && up { th.due } else { th.gain }, Right);
+        self.text(&format!("{} در برابر {}", money(now), money(before)), 348.0, 724.0, 12.0, 500, th.muted, Right);
+        self.rule(32.0, 742.0, 326.0, 0.75, 0.13);
+        self.text(&format!("میانگین خرج روزانه: {} تومان", money(now / seen)), 348.0, 766.0, 13.0, 700, th.ink, Right);
+        self.end = 800.0 + 40.0;
+    }
+
+    // ------------------------------------------------------------------ قابلیت‌های تازه
+
+    /// نوار پیشرفت با رنگ هشدار: سبز، کهربایی، قرمز
+    fn meter(&mut self, y: f32, ratio: f32) {
+        let th = self.th;
+        let hue = if ratio > 1.0 { th.due } else if ratio > 0.8 { 0xb8892b } else { th.gain };
+        self.rect(36.0, y, 318.0, 8.0, 4.0, rgba(th.ink, 0.1));
+        self.rect(354.0 - 318.0 * ratio.clamp(0.0, 1.0), y, 318.0 * ratio.clamp(0.0, 1.0), 8.0, 4.0, rgb(hue));
+    }
+
+    pub fn budgets(&mut self) {
+        let (th, s) = (self.th, self.s);
+        let (limit, spent) = self.d.budget_totals(s.jy, s.jm);
+        self.card(16.0, 4.0, 358.0, 96.0, 18.0);
+        self.text(&format!("سقف کل {} {}", MONTHS[s.jm as usize - 1], fa(s.jy)), 354.0, 26.0, 13.0, 700, th.muted, Right);
+        if limit == 0 {
+            self.text("برای هر دسته سقف خرج تعیین کنید", 354.0, 62.0, 15.0, 700, th.ink, Right);
+        } else {
+            self.text(&format!("{} از {} تومان", money(spent), money(limit)), 354.0, 54.0, 16.0, 800, th.ink, Right);
+            self.meter(74.0, spent as f32 / limit as f32);
+        }
+        let mut y = 114.0;
+        let cats: Vec<_> = self.d.cats_of(false).filter(|c| !c.fixed).collect();
+        for c in cats {
+            let (lim, used) = (self.d.limit_of(c.id), self.d.spent(c.id, s.jy, s.jm));
+            self.card(16.0, y, 358.0, 78.0, 16.0);
+            self.badge(339.0, y + 26.0, 34.0, ICONS[c.icon.min(15)], th.deep);
+            self.text(&c.name, 312.0, y + 26.0, 15.0, 700, th.ink, Right);
+            if lim == 0 {
+                self.text("سقف تعیین نشده", 36.0, y + 26.0, 12.0, 500, th.muted, Left);
+                self.text(&format!("خرج ماه: {}", money(used)), 312.0, y + 56.0, 12.0, 500, th.muted, Right);
+            } else {
+                let left = lim as i64 - used as i64;
+                self.text(&if left >= 0 { format!("{} مانده", money(left as u64)) } else { format!("{} بیشتر", money(left.unsigned_abs())) }, 36.0, y + 26.0, 13.0, 800, if left >= 0 { th.gain } else { th.due }, Left);
+                self.meter(y + 50.0, used as f32 / lim as f32);
+                self.text(&format!("{} از {}", money(used), money(lim)), 312.0, y + 68.0, 11.0, 500, th.muted, Right);
+            }
+            self.hit(16.0, y, 358.0, 78.0, Action::OpenBudget(c.id));
+            y += 88.0;
+        }
+        self.end = y + 120.0;
+    }
+
+    pub fn goals(&mut self) {
+        let th = self.th;
+        let mut y = 8.0;
+        if self.d.goals.is_empty() {
+            self.icon(ic!("flag_fill"), 195.0, 90.0, 38.0, rgba(th.muted, 0.5));
+            self.text("هنوز هدفی نساخته‌اید", 195.0, 138.0, 15.0, 700, th.muted, Center);
+            self.text("برای سفر، خرید بزرگ یا صندوق اضطراری پس‌انداز کنید", 195.0, 164.0, 12.0, 500, th.muted, Center);
+            y = 190.0;
+        }
+        let goals = self.d.goals.clone();
+        for g in goals {
+            let p = g.saved as f32 / g.target.max(1) as f32;
+            self.card(16.0, y, 358.0, 112.0, 16.0);
+            self.text(&g.name, 354.0, y + 26.0, 16.0, 800, th.ink, Right);
+            self.text(&format!("{}٪", fa((p * 100.0).round() as u32)), 36.0, y + 26.0, 18.0, 800, if p >= 1.0 { th.gain } else { th.ink }, Left);
+            self.meter(y + 46.0, p);
+            self.text(&format!("{} از {} تومان", money(g.saved), money(g.target)), 354.0, y + 74.0, 12.0, 600, th.muted, Right);
+            let armed = self.s.armed == Some(Action::DelGoal(g.id));
+            self.small(52.0, y + 90.0, ic!("trash"), Action::DelGoal(g.id));
+            if armed {
+                self.text("دوباره بزنید", 84.0, y + 90.0, 11.0, 700, th.due, Left);
+            }
+            if p < 1.0 {
+                self.text("واریز به هدف", 354.0, y + 98.0, 12.0, 800, th.deep, Right);
+            } else {
+                self.text("به هدف رسیدید", 354.0, y + 98.0, 12.0, 800, th.gain, Right);
+            }
+            self.hit(16.0, y, 240.0, 112.0, if p < 1.0 { Action::OpenDeposit(g.id) } else { Action::Soon });
+            y += 122.0;
+        }
+        self.end = y + 120.0;
+    }
+
+    pub fn recs(&mut self) {
+        let th = self.th;
+        let mut y = 8.0;
+        if self.d.recs.is_empty() {
+            self.icon(ic!("repeat"), 195.0, 90.0, 38.0, rgba(th.muted, 0.5));
+            self.text("تراکنش تکرارشونده‌ای نیست", 195.0, 138.0, 15.0, 700, th.muted, Center);
+            self.text("اجاره، قسط، حقوق یا اشتراک را یک بار تعریف کنید", 195.0, 164.0, 12.0, 500, th.muted, Center);
+            y = 190.0;
+        }
+        let recs = self.d.recs.clone();
+        for r in recs {
+            self.card(16.0, y, 358.0, 72.0, 14.0);
+            let icon = ICONS[self.d.cat(r.cat).map_or(8, |c| c.icon).min(15)];
+            self.badge(341.0, y + 36.0, 38.0, icon, if r.income { th.gain } else { th.blue });
+            let name = if r.note.is_empty() { self.d.cat_name(r.cat).to_string() } else { r.note.clone() };
+            self.text(&name, 314.0, y + 26.0, 15.0, 700, th.ink, Right);
+            self.text(&format!("هر ماه، روز {}", fa(r.dom)), 314.0, y + 50.0, 12.0, 500, th.muted, Right);
+            self.text(&format!("{} {}", if r.income { "+" } else { "−" }, money(r.amount)), 100.0, y + 26.0, 14.0, 800, if r.income { th.gain } else { th.ink }, Left);
+            let armed = self.s.armed == Some(Action::DelRec(r.id));
+            self.small(52.0, y + 50.0, ic!("trash"), Action::DelRec(r.id));
+            if armed {
+                self.text("دوباره بزنید", 84.0, y + 50.0, 11.0, 700, th.due, Left);
+            }
+            y += 82.0;
+        }
+        self.end = y + 120.0;
+    }
+
+    pub fn loan(&mut self) {
+        let (th, s) = (self.th, self.s);
+        let [amount, rate, months] = s.loan;
+        let m = crate::core::loan_installment(amount, rate as f64, months as u32);
+        let total = m * months;
+        let interest = total.saturating_sub(amount);
+        self.card(16.0, 4.0, 358.0, 150.0, 18.0);
+        self.text("قسط ماهانه", 354.0, 28.0, 13.0, 700, th.muted, Right);
+        let n = self.text(&money(m), 354.0, 78.0, 44.0, 800, th.ink, Right);
+        self.text("تومان", 344.0 - n, 86.0, 14.0, 600, th.muted, Right);
+        self.rule(32.0, 104.0, 326.0, 0.75, 0.15);
+        self.text(&format!("جمع بازپرداخت: {}", money(total)), 354.0, 126.0, 12.0, 600, th.ink, Right);
+        self.text(&format!("سود: {}", money(interest)), 36.0, 126.0, 12.0, 700, th.due, Left);
+        let rows = [
+            ("مبلغ وام", format!("{} تومان", money(amount)), ic!("money_circle")),
+            ("سود سالانه", format!("{}٪", fa(rate)), ic!("percent")),
+            ("مدت بازپرداخت", format!("{} ماه", fa(months)), ic!("calendar")),
+        ];
+        let mut y = 172.0;
+        self.card(16.0, y, 358.0, 150.0, 14.0);
+        for (i, (label, value, svg)) in rows.into_iter().enumerate() {
+            let cy = y + 25.0 + i as f32 * 50.0;
+            self.icon(svg, 342.0, cy, 19.0, rgb(th.deep));
+            self.text(label, 318.0, cy, 14.0, 600, th.ink, Right);
+            self.text(&value, 44.0, cy, 14.0, 800, th.deep, Left);
+            self.icon(ic!("chevron_left"), 28.0, cy, 12.0, rgba(th.muted, 0.7));
+            if i < 2 {
+                self.rule(32.0, cy + 25.0, 326.0, 0.75, 0.1);
+            }
+            self.hit(16.0, cy - 25.0, 358.0, 50.0, Action::LoanEdit(i as u8));
+        }
+        y += 170.0;
+        self.text("محاسبه با سود مرکب و اقساط مساوی است.", 195.0, y + 14.0, 11.0, 500, th.muted, Center);
+        self.text("هزینه‌های جانبی بانک جدا حساب می‌شود.", 195.0, y + 32.0, 11.0, 500, th.muted, Center);
+        self.end = y + 150.0;
+    }
+
+    pub fn amount_page(&mut self, cta_y: f32) {
+        let (th, s) = (self.th, self.s);
+        let o = self.cy - 56.0;
+        self.header(&s.amt.title, true);
+        if !s.amt.sub.is_empty() {
+            self.c.card(16.0, o + 84.0, 358.0, 64.0, 14.0, 1.0);
+            self.text(&s.amt.sub, 195.0, o + 116.0, 16.0, 800, th.ink, Center);
+        }
+        let plain = s.amt.kind == 4 || s.amt.kind == 5;
+        if plain {
+            let w = self.text(&fa(s.pay_amount), 218.0, o + 214.0, 46.0, 800, th.ink, Center);
+            self.text(if s.amt.kind == 4 { "درصد" } else { "ماه" }, 208.0 - w / 2.0, o + 222.0, 14.0, 500, th.muted, Right);
+        } else {
+            self.amount_block(o + 214.0, s.pay_amount, 46.0);
+        }
+        let y0 = o + 312.0;
+        let row = ((cta_y - 6.0 - y0) / 4.0).clamp(38.0, 62.0);
+        self.keypad(y0, row);
     }
 
     // ------------------------------------------------------------------ تعهدات
@@ -800,6 +1102,10 @@ impl Doc<'_> {
         let groups: Vec<(&str, Vec<Row>)> = vec![
             ("مدیریت", vec![
                 ("دسته‌بندی‌ها", ic!("tag_fill"), String::new(), th.deep, Action::Go(Page::Cats)),
+                ("بودجه‌ی ماهانه", ic!("chart_pie_fill"), String::new(), th.turq, Action::Go(Page::Budgets)),
+                ("اهداف پس‌انداز", ic!("flag_fill"), format!("{} هدف", fa(d.goals.len())), th.gain, Action::Go(Page::Goals)),
+                ("تکرارشونده‌ها", ic!("repeat"), format!("{} مورد", fa(d.recs.len())), th.blue, Action::Go(Page::Recs)),
+                ("محاسبه‌گر وام", ic!("percent"), String::new(), th.deep, Action::Go(Page::Loan)),
                 ("ترتیب نمایش", ic!("sort_down"), sort.into(), th.blue, Action::Sort),
                 ("یادآور سررسید", ic!("bell_fill"), remind.into(), th.turq, Action::Remind),
                 ("نمایش FPS", ic!("bolt_fill"), if self.s.fps_on { "روشن" } else { "خاموش" }.into(), th.blue, Action::Fps),

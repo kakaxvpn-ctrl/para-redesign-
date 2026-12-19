@@ -14,7 +14,7 @@ use tiny_skia::Pixmap;
 pub const PARAMS: [(&str, &str, f32, f32, f32); 35] = [
     ("refraction", "شکست نور", 0.0, 1.0, 1.0),
     ("depth", "پهنای لبه", 0.0, 60.0, 38.0),
-    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.6),
+    ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.25),
     ("frost", "ماتی", 0.0, 24.0, 1.0),
     ("specular", "برق لبه", 0.0, 1.0, 1.0),
     ("splay", "پخش نور", 0.0, 1.0, 0.4),
@@ -119,7 +119,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { p: std::array::from_fn(|i| PARAMS[i].4), raw_on: [false; 6], raw: [[0.0; 31]; 6], glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 5, intensity: 1.0, dark: false, palette: 2, blur: 3.0 }
+        Self { p: std::array::from_fn(|i| PARAMS[i].4), raw_on: [false; 6], raw: [[0.0; 31]; 6], glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 6, intensity: 1.0, dark: false, palette: 3, blur: 3.0 }
     }
 }
 
@@ -165,7 +165,7 @@ impl Settings {
             } else if k == "dark" {
                 s.dark = v != 0.0;
             } else if k == "palette" {
-                s.palette = (v as usize).min(2);
+                s.palette = (v as usize).min(3);
             } else if k == "blur" {
                 s.blur = v.clamp(0.0, 12.0);
             }
@@ -319,6 +319,14 @@ pub enum Action {
     Sort,
     Remind,
     Fps,
+    OpenBudget(u32),
+    OpenDeposit(u32),
+    DelGoal(u32),
+    DelRec(u32),
+    NewGoal,
+    NewRec,
+    LoanEdit(u8),
+    LoanToDebt,
     Backup,
     Restore,
     Demo,
@@ -405,7 +413,12 @@ impl Ui {
         let settings = path.as_ref().map(Settings::load).unwrap_or_default();
         pages::set_palette(settings.palette);
         let data_path = store::data_path(&path);
-        let data = data_path.as_deref().map(Data::load).unwrap_or_default();
+        let mut data = data_path.as_deref().map(Data::load).unwrap_or_default();
+        if data.apply_recs(core::today()) > 0 {
+            if let Some(p) = &data_path {
+                data.save(p);
+            }
+        }
         let today = core::today();
         let (jy, jm, _) = to_jalali(today);
         let one = Pixmap::new(1, 1).unwrap();
@@ -430,6 +443,9 @@ impl Ui {
             date_m: jm,
             armed: None,
             fps_on: false,
+            amt: pages::AmtCtx::default(),
+            loan: [20_000_000, 23, 12],
+            rec_mode: false,
         };
         Self {
             ty: Type::new(),
@@ -546,6 +562,12 @@ impl Ui {
     pub fn lens_debug(&self) -> Option<(liquid_rust::Rect, bool)> {
         self.lens.map(|id| (self.scene.current_frame(id).unwrap_or_default(), self.scene.glass(id).is_some()))
     }
+    pub fn cat_id(&self, name: &str) -> u32 {
+        self.data.cats.iter().find(|c| c.name == name).map_or(0, |c| c.id)
+    }
+    pub fn budget_limit(&self, cat: u32) -> u64 {
+        self.data.limit_of(cat)
+    }
     pub fn settings_raw_on(&self, t: usize) -> bool {
         self.settings.raw_on[t]
     }
@@ -584,6 +606,31 @@ impl Ui {
         self.height - self.bottom - 12.0 - 196.0
     }
 
+    /// نوار بلورِ بی‌رنگ: همان محتوای پشت، تار‌شده، با لایه‌ی کم‌رنگِ کاغذ و لبه‌ی پایین گرد.
+    fn frost_bar(px: &mut Pixmap, content: &Pixmap, height: f32, scale: f32, paper: u32, dark: bool) {
+        use tiny_skia::Transform;
+        let rows = ((height * scale) as u32).min(content.height());
+        if rows < 2 {
+            return;
+        }
+        let w = content.width();
+        let Some(mut crop) = Pixmap::new(w, rows) else { return };
+        let n = (w * rows * 4) as usize;
+        crop.data_mut()[..n].copy_from_slice(&content.data()[..n]);
+        crate::paint::blur(&mut crop, (14.0 * scale) as usize);
+        let r = 26.0 * scale;
+        let path = crate::paint::round_path(0.0, -r - 2.0, w as f32, rows as f32 + r + 2.0, r);
+        let Some(mut mask) = tiny_skia::Mask::new(px.width(), px.height()) else { return };
+        mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity());
+        px.draw_pixmap(0, 0, crop.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), Some(&mask));
+        let mut p = tiny_skia::Paint::default();
+        p.set_color(rgba(paper, if dark { 0.55 } else { 0.5 }));
+        px.fill_path(&path, &p, tiny_skia::FillRule::Winding, Transform::identity(), Some(&mask));
+        let mut line = tiny_skia::Paint::default();
+        line.set_color(rgba(if dark { 0xffffff } else { 0x000000 }, 0.14));
+        px.stroke_path(&path, &line, &tiny_skia::Stroke { width: scale, ..Default::default() }, Transform::identity(), Some(&mask));
+    }
+
     fn commit(&self) {
         if let Some(p) = &self.data_path {
             self.data.save(p);
@@ -608,7 +655,7 @@ impl Ui {
         use Page::*;
         match i {
             NAV => self.page.is_tab(),
-            CTA => matches!(self.page, Book | Debts | Record | DebtForm | Pay | Cats | CatForm | Text),
+            CTA => matches!(self.page, Book | Debts | Record | DebtForm | Pay | Cats | CatForm | Text | Goals | Recs | Loan | Amount),
             CARD => {
                 let r = self.base_rect(CARD);
                 self.page == Book && r.y >= self.vp_top() - 6.0 && r.y + r.height <= self.height
@@ -813,6 +860,10 @@ impl Ui {
                     Page::Search => doc.search(),
                     Page::Cats => doc.cats(),
                     Page::PickCat => doc.pick_cat(),
+                    Page::Budgets => doc.budgets(),
+                    Page::Goals => doc.goals(),
+                    Page::Recs => doc.recs(),
+                    Page::Loan => doc.loan(),
                     Page::Info(n) => doc.info(n),
                     _ => {}
                 }
@@ -834,6 +885,10 @@ impl Ui {
                     Page::Search => doc.header("جستجو", true),
                     Page::Cats => doc.header("دسته‌بندی‌ها", true),
                     Page::PickCat => doc.header("انتخاب دسته", true),
+                    Page::Budgets => doc.header("بودجه‌ی ماهانه", true),
+                    Page::Goals => doc.header("اهداف پس‌انداز", true),
+                    Page::Recs => doc.header("تکرارشونده‌ها", true),
+                    Page::Loan => doc.header("محاسبه‌گر وام", true),
                     Page::Info(n) => doc.header(["راهنما", "امانت‌داری", "درباره‌ی پارا"][n as usize % 3], true),
                     _ => {}
                 }
@@ -842,6 +897,7 @@ impl Ui {
                     Page::Record => doc.record(cta_y),
                     Page::DebtForm => doc.debt_form(cta_y),
                     Page::Pay => doc.pay(cta_y),
+                    Page::Amount => doc.amount_page(cta_y),
                     Page::CatForm => doc.cat_form(),
                     Page::Date => doc.date(),
                     Page::Text => {
@@ -850,6 +906,7 @@ impl Ui {
                             Target::DebtName => "نام",
                             Target::CatName => "نام دسته",
                             Target::Search => "جستجو",
+                            Target::GoalName => "نام هدف",
                         };
                         doc.text_page(kb_y, title)
                     }
@@ -864,7 +921,7 @@ impl Ui {
                 let r = if i == CARD { 28.0 } else { f.width.min(f.height) / 2.0 } * round;
                 if i == CTA {
                     doc.c.shadow(f.x, f.y, f.width, f.height, r, 0.28);
-                    let (a, b) = [(0x1066c4, 0x057b86), (0x6b7885, 0x3e4954), (0x2f8cff, 0x007aff)][self.settings.palette];
+                    let (a, b) = [(0x1066c4, 0x057b86), (0x6b7885, 0x3e4954), (0x2f8cff, 0x007aff), (0x0e7a5c, 0x0b5d45)][self.settings.palette];
                     doc.c.grad(f.x, f.y, f.width, f.height, r, a, b);
                 } else {
                     doc.c.card(f.x, f.y, f.width, f.height, r, 0.84);
@@ -896,13 +953,12 @@ impl Ui {
         }
         if self.blob.active() {
             let full = self.top + BLOB_OPEN;
-            let colors = [[(0x0bb5c2, 0x1470d8), (0x0a8f9a, 0x1b4f9c)], [(0xaab4be, 0x5f6d7b), (0x7d8895, 0x46525e)], [(0x5ac8fa, 0x007aff), (0x3a9bdc, 0x0a84ff)]][self.settings.palette][dark as usize];
-            self.blob.draw(c.px, self.scale, W, self.blob.h + 140.0, colors, dark);
+            Self::frost_bar(c.px, &self.content, self.blob.h, self.scale, th.surface, dark);
             let a = ((self.blob.h - full * 0.55) / (full * 0.35)).clamp(0.0, 1.0);
             if a > 0.02 {
                 let (a0, b0) = store::month_span(self.st.jy, self.st.jm);
                 let (inc, exp) = self.data.totals(a0, b0);
-                let white = |al: f32| rgba(0xffffff, al * a);
+                let white = |al: f32| rgba(th.ink, al * a);
                 let y0 = self.top + 24.0;
                 c.text(&format!("خلاصه‌ی {}", core::MONTHS[self.st.jm as usize - 1]), 366.0, y0, 14.0, 700, white(0.85), Right);
                 let bal = inc as i64 - exp as i64;
@@ -1109,9 +1165,9 @@ impl Ui {
 
     fn set_palette(&mut self, palette: usize) {
         if self.settings.palette != palette {
-            self.settings.palette = palette.min(2);
+            self.settings.palette = palette.min(3);
             pages::set_palette(self.settings.palette);
-            let tint = [[0.0, 0.28, 0.55], [0.2, 0.25, 0.31], [0.0, 0.48, 1.0]][self.settings.palette];
+            let tint = [[0.0, 0.28, 0.55], [0.2, 0.25, 0.31], [0.0, 0.48, 1.0], [0.04, 0.37, 0.27]][self.settings.palette];
             for (k, v) in ["tint_r", "tint_g", "tint_b"].into_iter().zip(tint) {
                 self.settings.set(k, v);
             }
@@ -1211,12 +1267,13 @@ impl Ui {
     fn amount_mut(&mut self) -> &mut u64 {
         match self.page {
             Page::DebtForm => &mut self.st.debt.amount,
-            Page::Pay => &mut self.st.pay_amount,
+            Page::Pay | Page::Amount => &mut self.st.pay_amount,
             _ => &mut self.st.draft.amount,
         }
     }
 
     fn open_record(&mut self, id: Option<u32>) {
+        self.st.rec_mode = false;
         let s = &self.st;
         self.st.draft = match id.and_then(|i| self.data.txs.iter().find(|t| t.id == i)) {
             Some(t) => Draft { id: Some(t.id), income: t.income, amount: t.amount, cat: t.cat, imp: t.imp, day: t.day, note: t.note.clone() },
@@ -1293,8 +1350,8 @@ impl Ui {
             Action::Reset => {
                 self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
                 self.settings.raw_on = [false; 6];
-                self.settings.palette = 2;
-                pages::set_palette(2);
+                self.settings.palette = 3;
+                pages::set_palette(3);
                 (self.content_dirty, self.scene_dirty) = (true, true);
                 self.save_settings();
             }
@@ -1355,6 +1412,7 @@ impl Ui {
                     Target::DebtName => self.st.debt.name.clone(),
                     Target::CatName => self.st.cat.name.clone(),
                     Target::Search => self.st.query.clone(),
+                    Target::GoalName => String::new(),
                 };
                 (self.st.text_target, self.st.digits) = (t, false);
                 self.go(Page::Text);
@@ -1478,6 +1536,55 @@ impl Ui {
                 }
             }
             Action::Slider(_) | Action::RawSlider(_) | Action::Layout(_) | Action::Intensity | Action::Blur | Action::Panel => {}
+            Action::OpenBudget(cat) => {
+                let name = self.data.cat_name(cat).to_string();
+                self.st.amt = pages::AmtCtx { kind: 0, id: cat, title: "سقف ماهانه".into(), sub: name };
+                self.st.pay_amount = self.data.limit_of(cat);
+                self.go(Page::Amount);
+            }
+            Action::OpenDeposit(id) => {
+                let Some(g) = self.data.goals.iter().find(|g| g.id == id) else { return };
+                self.st.amt = pages::AmtCtx { kind: 1, id, title: "واریز به هدف".into(), sub: g.name.clone() };
+                self.st.pay_amount = 0;
+                self.go(Page::Amount);
+            }
+            Action::DelGoal(id) => {
+                if armed {
+                    self.data.delete_goal(id);
+                    self.st.armed = None;
+                    self.commit();
+                    self.content_dirty = true;
+                } else {
+                    self.arm(action, "برای حذف هدف دوباره بزنید");
+                }
+            }
+            Action::DelRec(id) => {
+                if armed {
+                    self.data.delete_rec(id);
+                    self.st.armed = None;
+                    self.commit();
+                    self.content_dirty = true;
+                } else {
+                    self.arm(action, "برای حذف تکرار دوباره بزنید");
+                }
+            }
+            Action::NewGoal => dispatch_field(self, Target::GoalName),
+            Action::NewRec => {
+                self.open_record(None);
+                self.st.rec_mode = true;
+            }
+            Action::LoanEdit(i) => {
+                let titles = ["مبلغ وام (تومان)", "سود سالانه (درصد)", "مدت بازپرداخت (ماه)"];
+                self.st.amt = pages::AmtCtx { kind: 3 + i, id: 0, title: titles[usize::from(i)].into(), sub: String::new() };
+                self.st.pay_amount = self.st.loan[usize::from(i)];
+                self.go(Page::Amount);
+            }
+            Action::LoanToDebt => {
+                let [amount, rate, months] = self.st.loan;
+                let m = core::loan_installment(amount, rate as f64, months as u32);
+                self.st.debt = DebtDraft { owed_to_me: false, name: "وام".into(), amount: m * months, due: self.st.today + 30, count: months as u32 };
+                self.go(Page::DebtForm);
+            }
             Action::Fps => {
                 self.st.fps_on = !self.st.fps_on;
                 (self.fps, self.fps_n) = (0.0, 0);
@@ -1509,6 +1616,16 @@ impl Ui {
                 let d = self.st.draft.clone();
                 if d.amount == 0 {
                     return self.say("مبلغ را وارد کنید");
+                }
+                if self.st.rec_mode {
+                    self.data.add_rec(d.income, d.amount, d.cat, d.imp, &d.note, d.day);
+                    let made = self.data.apply_recs(today);
+                    self.commit();
+                    self.st.rec_mode = false;
+                    self.stack.clear();
+                    self.stack.push(Page::Settings);
+                    self.navigate(Page::Recs, -1.0);
+                    return self.say(if made > 0 { format!("تکرار ساخته شد و {} تراکنش ثبت شد", fa(made)) } else { "تکرار ساخته شد".to_string() });
                 }
                 let tx = Tx { id: d.id.unwrap_or(0), income: d.income, amount: d.amount, cat: d.cat, imp: d.imp, day: d.day, note: d.note };
                 self.data.upsert_tx(tx);
@@ -1544,6 +1661,40 @@ impl Ui {
                 self.back();
                 self.say(format!("{} تومان ثبت شد", money(paid)));
             }
+            Page::Goals => self.dispatch(Action::NewGoal, false),
+            Page::Recs => self.dispatch(Action::NewRec, false),
+            Page::Loan => self.dispatch(Action::LoanToDebt, false),
+            Page::Amount => {
+                let (a, ctx) = (self.st.pay_amount, self.st.amt.clone());
+                match ctx.kind {
+                    0 => {
+                        self.data.set_budget(ctx.id, a);
+                        self.say(if a == 0 { "سقف برداشته شد" } else { "سقف ذخیره شد" });
+                    }
+                    1 => {
+                        let add = self.data.deposit(ctx.id, a);
+                        if add == 0 {
+                            return self.say("مبلغ را وارد کنید");
+                        }
+                        self.say(format!("{} تومان واریز شد", money(add)));
+                    }
+                    2 => {
+                        if a == 0 {
+                            return self.say("مبلغ را وارد کنید");
+                        }
+                        self.data.add_goal(&ctx.sub, a);
+                        self.say("هدف ساخته شد");
+                    }
+                    k => {
+                        if a == 0 || (k == 5 && a > 600) || (k == 4 && a > 200) {
+                            return self.say(if a == 0 { "مقدار را وارد کنید" } else { "مقدار خارج از محدوده است" });
+                        }
+                        self.st.loan[usize::from(k) - 3] = a;
+                    }
+                }
+                self.commit();
+                self.back();
+            }
             Page::Cats => self.dispatch(Action::NewCat, false),
             Page::CatForm => {
                 let c = self.st.cat.clone();
@@ -1574,6 +1725,15 @@ impl Ui {
                     Target::DebtName => self.st.debt.name = t,
                     Target::CatName => self.st.cat.name = t,
                     Target::Search => self.st.query = t,
+                    Target::GoalName => {
+                        if t.is_empty() {
+                            return self.say("نام هدف را وارد کنید");
+                        }
+                        self.st.amt = pages::AmtCtx { kind: 2, id: 0, title: "مبلغ هدف".into(), sub: t };
+                        self.st.pay_amount = 0;
+                        self.back();
+                        return self.go(Page::Amount);
+                    }
                 }
                 self.back();
             }
@@ -1699,19 +1859,19 @@ impl Ui {
             }
             _ => {
                 for (i, name) in bg::NAMES.iter().enumerate() {
-                    let rect = Rect::new(198.0 - (i % 2) as f32 * 174.0, top + (i / 2) as f32 * 40.0, 168.0, 34.0);
+                    let rect = Rect::new(246.0 - (i % 3) as f32 * 118.0, top + (i / 3) as f32 * 40.0, 112.0, 34.0);
                     button(&mut c, &mut hits, rect, name, i == self.settings.bg, th, Action::Bg(i));
                 }
-                let y = top + 124.0;
+                let y = top + 130.0;
                 c.text("حالت", 362.0, y + 16.0, 13.0, 700, rgb(th.ink), Right);
                 for (i, name) in ["روشن", "تیره"].iter().enumerate() {
                     button(&mut c, &mut hits, Rect::new(150.0 - i as f32 * 126.0, y, 120.0, 32.0), name, (i == 1) == dark, th, Action::Theme(i));
                 }
                 let y = y + 42.0;
                 c.text("رنگ", 362.0, y + 16.0, 13.0, 700, rgb(th.ink), Right);
-                for (i, name) in ["سیستمی", "فیروزه‌ای", "نقره‌ای"].iter().enumerate() {
-                    let i = [2, 0, 1][i];
-                    button(&mut c, &mut hits, Rect::new(262.0 - [1, 2, 0][i] as f32 * 108.0, y, 100.0, 32.0), name, i == self.settings.palette, th, Action::Palette(i));
+                for (i, name) in ["دفتر", "سیستمی", "فیروزه‌ای", "نقره‌ای"].iter().enumerate() {
+                    let i = [3, 2, 0, 1][i];
+                    button(&mut c, &mut hits, Rect::new(282.0 - [2, 3, 1, 0][i] as f32 * 88.0, y, 80.0, 32.0), name, i == self.settings.palette, th, Action::Palette(i));
                 }
                 let y = y + 44.0;
                 c.text("پررنگی پس‌زمینه", 362.0, y + 10.0, 13.0, 700, rgb(th.ink), Right);
@@ -1766,12 +1926,17 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, dat
         CTA => {
             let owed = data.debts.iter().find(|d| d.id == st.pay_id).is_some_and(|d| d.owed_to_me);
             let (text, plus) = match page {
+                Page::Record if st.rec_mode => ("ذخیره‌ی تکرار", false),
                 Page::Record if st.draft.id.is_some() => ("ذخیره‌ی تغییرات", false),
                 Page::Record => (if st.draft.income { "ثبت درآمد" } else { "ثبت هزینه" }, false),
                 Page::Debts => ("ثبت تعهد جدید", true),
                 Page::DebtForm | Page::CatForm => ("ذخیره", false),
                 Page::Pay => (if owed { "ثبت دریافت" } else { "ثبت پرداخت" }, false),
                 Page::Cats => ("دسته‌ی جدید", true),
+                Page::Goals => ("هدف جدید", true),
+                Page::Recs => ("تکرار جدید", true),
+                Page::Loan => ("ثبت به‌عنوان تعهد", false),
+                Page::Amount => ("ثبت", false),
                 Page::Text => ("تأیید", false),
                 _ => ("ثبت تراکنش", true),
             };
@@ -1786,4 +1951,8 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, dat
         SEARCH => c.icon(ic!("search"), cx, cy, 21.0, rgb(th.ink)),
         _ => pages::card(c, f, th, glass, daily, mark, k),
     }
+}
+
+fn dispatch_field(ui: &mut Ui, t: Target) {
+    ui.dispatch(Action::Field(t), false);
 }

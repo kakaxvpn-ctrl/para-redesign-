@@ -31,7 +31,7 @@ pub fn rgba(hex: u32, a: f32) -> Color { let mut c = rgb(hex); c.set_alpha(a); c
 
 fn paint(c: Color) -> Paint<'static> { let mut p = Paint::default(); p.set_color(c); p.anti_alias = true; p }
 
-fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
+pub fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
     let r = r.min(w / 2.0).min(h / 2.0);
     let k = r * 0.4477;
     let mut b = PathBuilder::new();
@@ -122,6 +122,13 @@ impl<'a> Canvas<'a> {
     }
     /// کارت ساده: سایه، پرشدگی و خط نازک. روی لیست‌های پیمایشی بدون هزینه‌ی بلور.
     pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32) {
+        if crate::pages::palette() == 3 {
+            let (fill, line) = if self.dark { (0x1d1b14, 0xf1ead9) } else { (0xfffdf6, 0x1c1a14) };
+            let r = r.min(6.0);
+            self.rect(x, y, w, h, r, rgb(fill));
+            self.border(x, y, w, h, r, rgba(line, 0.18));
+            return;
+        }
         if crate::pages::palette() == 2 {
             self.rect(x, y, w, h, r, if self.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) });
             return;

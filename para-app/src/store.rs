@@ -47,6 +47,37 @@ impl Debt {
     }
 }
 
+/// سقف خرج ماهانه برای یک دسته
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Budget {
+    pub cat: u32,
+    pub limit: u64,
+}
+
+/// هدف پس‌انداز
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Goal {
+    pub id: u32,
+    pub name: String,
+    pub target: u64,
+    pub saved: u64,
+}
+
+/// تراکنشی که هر ماه در همان روز خودکار ثبت می‌شود
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Rec {
+    pub id: u32,
+    pub income: bool,
+    pub amount: u64,
+    pub cat: u32,
+    pub imp: u8,
+    pub note: String,
+    /// روز ماه (۱ تا ۳۱)
+    pub dom: i32,
+    /// آخرین ماهی که ثبت شده: سال×۱۲ + ماه (از صفر)
+    pub last: i32,
+}
+
 pub const CAT_PAY: u32 = 1;
 pub const CAT_RECEIVE: u32 = 2;
 
@@ -59,6 +90,12 @@ pub struct Data {
     /// ۰ جدیدترین، ۱ بیشترین مبلغ
     pub sort: u8,
     pub remind: bool,
+    #[serde(default)]
+    pub budgets: Vec<Budget>,
+    #[serde(default)]
+    pub goals: Vec<Goal>,
+    #[serde(default)]
+    pub recs: Vec<Rec>,
 }
 
 impl Default for Data {
@@ -84,6 +121,9 @@ impl Default for Data {
             next: 100,
             sort: 0,
             remind: true,
+            budgets: Vec::new(),
+            goals: Vec::new(),
+            recs: Vec::new(),
         }
     }
 }
@@ -169,6 +209,87 @@ impl Data {
         for t in self.txs.iter_mut().filter(|t| t.cat == id) {
             t.cat = other;
         }
+    }
+
+    // ---------------------------------------------------------------- بودجه
+
+    pub fn limit_of(&self, cat: u32) -> u64 {
+        self.budgets.iter().find(|b| b.cat == cat).map_or(0, |b| b.limit)
+    }
+    /// صفر یعنی برداشتن سقف
+    pub fn set_budget(&mut self, cat: u32, limit: u64) {
+        self.budgets.retain(|b| b.cat != cat);
+        if limit > 0 {
+            self.budgets.push(Budget { cat, limit });
+        }
+    }
+    pub fn spent(&self, cat: u32, jy: i32, jm: i32) -> u64 {
+        let (a, b) = month_span(jy, jm);
+        self.txs.iter().filter(|t| !t.income && t.cat == cat && t.day >= a && t.day < b).map(|t| t.amount).sum()
+    }
+    /// مجموع سقف‌ها و مجموع خرجِ همان دسته‌ها در ماه
+    pub fn budget_totals(&self, jy: i32, jm: i32) -> (u64, u64) {
+        let limit = self.budgets.iter().map(|b| b.limit).sum();
+        let spent = self.budgets.iter().map(|b| self.spent(b.cat, jy, jm)).sum();
+        (limit, spent)
+    }
+
+    // ---------------------------------------------------------------- اهداف
+
+    pub fn add_goal(&mut self, name: &str, target: u64) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.goals.push(Goal { id, name: name.trim().into(), target, saved: 0 });
+        id
+    }
+    /// واریز به هدف؛ مبلغ پذیرفته‌شده را برمی‌گرداند (از هدف بیشتر نمی‌شود).
+    pub fn deposit(&mut self, id: u32, amount: u64) -> u64 {
+        let Some(g) = self.goals.iter_mut().find(|g| g.id == id) else { return 0 };
+        let add = amount.min(g.target.saturating_sub(g.saved));
+        g.saved += add;
+        add
+    }
+    pub fn delete_goal(&mut self, id: u32) {
+        self.goals.retain(|g| g.id != id);
+    }
+
+    // ---------------------------------------------------------------- تکرارشونده‌ها
+
+    /// `first` اولین روز ثبت است؛ از همان ماه شروع می‌شود.
+    pub fn add_rec(&mut self, income: bool, amount: u64, cat: u32, imp: u8, note: &str, first: i32) -> u32 {
+        let (y, m, d) = to_jalali(first);
+        let id = self.next;
+        self.next += 1;
+        self.recs.push(Rec { id, income, amount, cat, imp, note: note.into(), dom: d, last: y * 12 + m - 1 - 1 });
+        id
+    }
+    pub fn delete_rec(&mut self, id: u32) {
+        self.recs.retain(|r| r.id != id);
+    }
+    /// ثبتِ ماه‌هایی که سررسیدشان گذشته؛ تعداد تراکنش‌های تازه را برمی‌گرداند.
+    pub fn apply_recs(&mut self, today: i32) -> usize {
+        let (ty, tm, _) = to_jalali(today);
+        let now = ty * 12 + tm - 1;
+        let mut made = Vec::new();
+        for r in &mut self.recs {
+            let mut ym = r.last + 1;
+            while ym <= now {
+                let (y, m) = (ym.div_euclid(12), ym.rem_euclid(12) + 1);
+                let len = month_span(y, m).1 - month_span(y, m).0;
+                let day = month_span(y, m).0 + r.dom.min(len) - 1;
+                if day > today {
+                    break;
+                }
+                made.push(Tx { id: 0, income: r.income, amount: r.amount, cat: r.cat, imp: r.imp, day, note: r.note.clone() });
+                r.last = ym;
+                ym += 1;
+            }
+        }
+        let n = made.len();
+        for t in made {
+            self.upsert_tx(t);
+        }
+        n
     }
 
     /// پرداخت یا دریافت بخشی از تعهد؛ یک تراکنش هم ثبت می‌کند. مبلغِ واقعاً پذیرفته‌شده را برمی‌گرداند.
@@ -322,6 +443,16 @@ impl Data {
             self.upsert_tx(Tx { id: 0, income, amount, cat, imp, day: today + ago, note: note.into() });
         }
         let _ = (y, m);
+        let (food, shop, rent) = (c("خوراک", self), c("خرید", self), c("مسکن", self));
+        self.set_budget(food, 4_000_000);
+        self.set_budget(shop, 3_000_000);
+        self.set_budget(rent, 6_000_000);
+        let g = self.add_goal("سفر شمال", 30_000_000);
+        self.deposit(g, 12_000_000);
+        let g = self.add_goal("صندوق اضطراری", 50_000_000);
+        self.deposit(g, 6_500_000);
+        self.add_rec(false, 6_000_000, rent, 2, "اجاره‌ی منزل", today - 8);
+        self.recs[0].last = to_jalali(today - 8).0 * 12 + to_jalali(today - 8).1 - 1; // همین ماه قبلاً ثبت شده
         self.add_debt(Debt { id: 0, name: "سارا".into(), owed_to_me: true, total: 5_000_000, paid: 1_500_000, due: today - 7, installment: 0 });
         self.add_debt(Debt { id: 0, name: "وام بانک".into(), owed_to_me: false, total: 30_000_000, paid: 12_000_000, due: today + 9, installment: 3_000_000 });
     }
@@ -334,6 +465,30 @@ pub fn data_path(settings: &Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budgets_goals_recurring() {
+        let today = from_jalali(1405, 9, 24);
+        let mut d = Data::default();
+        d.set_budget(3, 2_000_000);
+        d.set_budget(4, 1_000_000);
+        d.set_budget(4, 0);
+        assert_eq!(d.budgets.len(), 1);
+        d.upsert_tx(Tx { id: 0, income: false, amount: 750_000, cat: 3, imp: 2, day: today, note: String::new() });
+        assert_eq!(d.spent(3, 1405, 9), 750_000);
+        assert_eq!(d.budget_totals(1405, 9), (2_000_000, 750_000));
+        let g = d.add_goal("سفر", 1_000);
+        assert_eq!(d.deposit(g, 600), 600);
+        assert_eq!(d.deposit(g, 600), 400, "از هدف بیشتر نمی‌شود");
+        // تکرار از سه ماه پیش، روز ۵ هر ماه
+        let first = from_jalali(1405, 6, 5);
+        d.add_rec(false, 100, 5, 2, "اجاره", first);
+        let n = d.apply_recs(today);
+        assert_eq!(n, 4, "مهر تا آذر و شهریور");
+        assert_eq!(d.apply_recs(today), 0, "دوباره ثبت نمی‌شود");
+        let later = from_jalali(1405, 10, 5);
+        assert_eq!(d.apply_recs(later), 1);
+    }
 
     #[test]
     fn money_flow() {

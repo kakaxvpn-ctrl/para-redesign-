@@ -1,5 +1,5 @@
 //! دسکتاپ: اجرای پنجره، یا با آرگومان `shots` گرفتن عکس و شبیه‌سازی لمس بدون پنجره.
-use para::{app, gpu::Painter, ui::{Action, Ui}};
+use para::{app, gpu::Painter, pages::Page, ui::{Action, Ui}};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (1080, 2340);
@@ -213,7 +213,7 @@ fn main() {
     nav(&mut ui, 2);
     settle(&mut ui, 0.9);
     shot(&mut ui, "13-settings");
-    tap(&mut ui, Action::Go(para::pages::Page::Cats));
+    tap(&mut ui, Action::Go(Page::Cats));
     settle(&mut ui, 0.5);
     tap(&mut ui, Action::Element(1));
     settle(&mut ui, 0.4);
@@ -278,6 +278,56 @@ fn main() {
     shot(&mut ui, "25-fps");
     tap(&mut ui, Action::Fps);
 
+    // قابلیت‌های تازه (با طرح دفتر)
+    tap(&mut ui, Action::Tune);
+    tap(&mut ui, Action::Tab(3));
+    shot(&mut ui, "33-panel-bg");
+    tap(&mut ui, Action::Palette(3));
+    tap(&mut ui, Action::Bg(6));
+    tap(&mut ui, Action::Theme(0));
+    tap(&mut ui, Action::Close);
+    settle(&mut ui, 0.4);
+    for (page, name) in [(Page::Budgets, "26-budgets"), (Page::Goals, "27-goals"), (Page::Recs, "28-recs"), (Page::Loan, "29-loan")] {
+        nav(&mut ui, 2);
+        tap(&mut ui, Action::Go(page));
+        settle(&mut ui, 0.6);
+        shot(&mut ui, name);
+        tap(&mut ui, Action::Back);
+        settle(&mut ui, 0.4);
+    }
+    nav(&mut ui, 2);
+    tap(&mut ui, Action::Go(Page::Budgets));
+    settle(&mut ui, 0.4);
+    let food = ui.cat_id("خوراک");
+    tap(&mut ui, Action::OpenBudget(food));
+    settle(&mut ui, 0.5);
+    shot(&mut ui, "30-budget-amount");
+    for k in [11u8, 11, 11, 11, 11, 11, 11, 11, 5, 10] {
+        tap(&mut ui, Action::Key(k));
+    }
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.5);
+    assert_eq!(ui.budget_limit(food), 5000, "سقف باید ذخیره شود");
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.4);
+    nav(&mut ui, 2);
+    tap(&mut ui, Action::Go(Page::Loan));
+    tap(&mut ui, Action::LoanEdit(1));
+    for k in [11u8, 11, 1, 8] {
+        tap(&mut ui, Action::Key(k));
+    }
+    tap(&mut ui, Action::Element(1));
+    settle(&mut ui, 0.5);
+    shot(&mut ui, "31-loan-edited");
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.4);
+    nav(&mut ui, 0);
+    tap(&mut ui, Action::Go(Page::Insights));
+    settle(&mut ui, 0.5);
+    shot(&mut ui, "32-insights-compare");
+    tap(&mut ui, Action::Back);
+    settle(&mut ui, 0.4);
+
     // مقدارهای خام شیشه
     tap(&mut ui, Action::Tune);
     tap(&mut ui, Action::Tab(4));
@@ -294,7 +344,7 @@ fn main() {
     assert_eq!(again.data.txs.len(), ui.data.txs.len());
     assert_eq!(again.data.debts.len(), ui.data.debts.len());
     let saved = std::fs::read_to_string(&settings).expect("saved settings");
-    assert!(saved.contains("bg=5") && saved.contains("dark=0") && saved.contains("palette=2"), "{saved}");
+    assert!(saved.contains("dark=0") && saved.contains("palette=3"), "{saved}");
     println!("ok");
 }
 

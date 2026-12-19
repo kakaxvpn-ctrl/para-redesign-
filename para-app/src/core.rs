@@ -185,3 +185,26 @@ mod tests {
         assert_eq!(jalali(2026, 3, 21), (1405, 1, 1));
     }
 }
+
+/// قسط ماهانه‌ی وام با سود مرکب؛ `annual` درصد سالانه است.
+pub fn loan_installment(principal: u64, annual: f64, months: u32) -> u64 {
+    if months == 0 || principal == 0 {
+        return 0;
+    }
+    let (p, n, r) = (principal as f64, f64::from(months), annual / 1200.0);
+    let m = if r.abs() < 1e-12 { p / n } else { p * r / (1.0 - (1.0 + r).powf(-n)) };
+    m.round() as u64
+}
+
+#[cfg(test)]
+mod loan_tests {
+    use super::*;
+    #[test]
+    fn installment() {
+        assert_eq!(loan_installment(12_000, 0.0, 12), 1_000);
+        // ۱۰۰ میلیون، ۲۳٪ سالانه، ۱۲ ماه
+        let m = loan_installment(100_000_000, 23.0, 12);
+        assert!((9_400_000..9_500_000).contains(&m), "{m}");
+        assert_eq!(loan_installment(0, 10.0, 12), 0);
+    }
+}
