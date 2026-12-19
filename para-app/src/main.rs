@@ -228,6 +228,9 @@ fn main() {
     shot(&mut ui, "15-cats");
     tap(&mut ui, Action::Back);
     settle(&mut ui, 0.5);
+    swipe(&mut ui, 500.0, 1900.0, 500.0);
+    settle(&mut ui, 1.5);
+    shot(&mut ui, "15b-settings-scrolled");
     tap(&mut ui, Action::Backup);
     assert!(settings.with_file_name("para-backup.csv").exists());
 

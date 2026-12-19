@@ -13,14 +13,14 @@ use tiny_skia::Pixmap;
 /// (کلید ذخیره، نام نمایشی، کمینه، بیشینه، پیش‌فرض)
 pub const PARAMS: [(&str, &str, f32, f32, f32); 35] = [
     ("refraction", "شکست نور", 0.0, 1.0, 1.0),
-    ("depth", "پهنای لبه", 0.0, 60.0, 38.0),
+    ("depth", "پهنای لبه", 0.0, 60.0, 46.0),
     ("dispersion", "تجزیه‌ی رنگ", 0.0, 1.0, 0.25),
     ("frost", "ماتی", 0.0, 24.0, 1.0),
     ("specular", "برق لبه", 0.0, 1.0, 1.0),
     ("splay", "پخش نور", 0.0, 1.0, 0.4),
-    ("rim", "روشنی داخل لبه", 0.0, 1.0, 0.35),
+    ("rim", "روشنی داخل لبه", 0.0, 1.0, 0.55),
     ("rim_shade", "سایه‌ی زیر لبه", 0.0, 0.5, 0.1),
-    ("hairline", "خط داخلی", 0.0, 1.0, 0.2),
+    ("hairline", "خط داخلی", 0.0, 1.0, 0.32),
     ("edge", "خط بیرونی", 0.0, 1.0, 0.18),
     ("shadow_opacity", "پررنگی سایه", 0.0, 0.6, 0.14),
     ("shadow_blur", "نرمی سایه", 0.0, 50.0, 22.0),
@@ -119,7 +119,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { p: std::array::from_fn(|i| PARAMS[i].4), raw_on: [false; 6], raw: [[0.0; 31]; 6], glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 6, intensity: 1.0, dark: false, palette: 3, blur: 3.0 }
+        Self { p: std::array::from_fn(|i| PARAMS[i].4), raw_on: [false; 6], raw: [[0.0; 31]; 6], glass: [true, true, true, true, false], off: [[0.0; 4]; 5], bg: 5, intensity: 1.0, dark: false, palette: 2, blur: 3.0 }
     }
 }
 
@@ -170,6 +170,12 @@ impl Settings {
                 s.blur = v.clamp(0.0, 12.0);
             }
         }
+        if ver < 3.0 {
+            // بازگشت به پالت و پس‌زمینه‌ی پیش‌فرضِ سیستمی؛ مقدارهای شیشه هم تازه می‌شود.
+            s.palette = 2;
+            s.bg = 5;
+            s.p = std::array::from_fn(|i| PARAMS[i].4);
+        }
         if ver < 2.0 {
             // پارامترهای شیشه‌ی نسخه‌های قبل کنار گذاشته می‌شود تا شیشه‌ی خالص جدید دیده شود.
             s.p = std::array::from_fn(|i| PARAMS[i].4);
@@ -178,7 +184,7 @@ impl Settings {
         s
     }
     fn save(&self, path: &PathBuf) {
-        let mut out = format!("ver=2\nbg={}\nintensity={}\ndark={}\npalette={}\nblur={}\n", self.bg, self.intensity, self.dark as u8, self.palette, self.blur);
+        let mut out = format!("ver=3\nbg={}\nintensity={}\ndark={}\npalette={}\nblur={}\n", self.bg, self.intensity, self.dark as u8, self.palette, self.blur);
         for (i, p) in PARAMS.iter().enumerate() {
             out += &format!("{}={}\n", p.0, self.p[i]);
         }
@@ -668,18 +674,21 @@ impl Ui {
     fn base_rect(&self, i: usize) -> Rect {
         let cy = self.header_cy();
         match i {
-            NAV => Rect::new(34.0, self.nav_y(), 322.0, 63.0),
+            NAV => Rect::new(100.0, self.nav_y(), 266.0, 63.0),
             CTA => {
                 let y = match self.page {
-                    Page::Book | Page::Debts => self.nav_y() - 70.0,
+                    Page::Book | Page::Debts => self.nav_y(),
                     Page::Text => self.kb_y() - 66.0,
                     _ => self.height - self.bottom - 12.0 - 54.0,
                 };
+                if matches!(self.page, Page::Book | Page::Debts) {
+                    return Rect::new(24.0, y, 63.0, 63.0);
+                }
                 Rect::new(24.0, y, 342.0, 54.0)
             }
             CHART => Rect::new(76.0, cy - 22.0, 44.0, 44.0),
             SEARCH => Rect::new(128.0, cy - 22.0, 44.0, 44.0),
-            _ => Rect::new(16.0, self.vp_top() - self.scroll + 198.0, 358.0, 128.0),
+            _ => Rect::new(16.0, self.vp_top() - self.scroll + if crate::pages::palette() == 3 { 198.0 } else { 276.0 }, 358.0, 128.0),
         }
     }
 
@@ -1350,8 +1359,8 @@ impl Ui {
             Action::Reset => {
                 self.settings.p = std::array::from_fn(|i| PARAMS[i].4);
                 self.settings.raw_on = [false; 6];
-                self.settings.palette = 3;
-                pages::set_palette(3);
+                self.settings.palette = 2;
+                pages::set_palette(2);
                 (self.content_dirty, self.scene_dirty) = (true, true);
                 self.save_settings();
             }
@@ -1916,7 +1925,8 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, dat
                 Page::Settings => 2,
                 _ => 0,
             };
-            for (j, (name, svg)) in [("دفتر مالی", ic!("book_fill")), ("تعهدات", ic!("arrow_right_arrow_left")), ("تنظیمات", ic!("gear_alt"))].into_iter().enumerate() {
+            for (j, (name, svg_a, svg_b)) in [("دفتر", ic!("book"), ic!("book_fill")), ("تعهدات", ic!("arrow_right_arrow_left"), ic!("arrow_right_arrow_left")), ("تنظیمات", ic!("gear_alt"), ic!("gear_alt_fill"))].into_iter().enumerate() {
+                let svg = if j == on { svg_b } else { svg_a };
                 let x = f.x + f.width - 6.0 - cell * (j as f32 + 0.5);
                 let col = rgb(if j == on { th.deep } else { th.ink });
                 c.icon(svg, x, cy - 8.5, 23.0, col);
@@ -1942,6 +1952,10 @@ fn label(c: &mut Canvas, i: usize, f: Rect, glass: bool, page: Page, th: Th, dat
             };
             let shift = if plus { 11.0 } else { 0.0 };
             let fg = if glass { th.ink } else { 0xffffff };
+            if matches!(page, Page::Book | Page::Debts) {
+                c.icon(ic!("plus"), cx, cy, 28.0, rgb(if glass { th.deep } else { 0xffffff }));
+                return;
+            }
             let w = c.text(text, cx - shift, cy, 16.0, 800, rgb(fg), Center);
             if plus {
                 c.icon(ic!("plus"), cx + w / 2.0 + 14.0 - shift, cy, 17.0, rgb(fg));
